@@ -40,11 +40,13 @@ import type {
   MotionAsset,
   MotionCut,
   CloudJob,
+  SpeechModel,
 } from '../shared/types';
 import {
   fingerprint,
   heyGemSource,
   voicePreviewFile,
+  speechVoiceKey,
   currentArtifact,
   segmentFingerprint,
   slideFingerprint,
@@ -75,6 +77,7 @@ function waitForSharedMotion<T>(work: Promise<T>, signal: AbortSignal): Promise<
 
 export class Production {
   private batchIds = new WeakMap<Course, string>();
+  private speechReferences = new WeakMap<Course, { asset: string; scope: string; expires: number }>();
   private cutting = new Map<string, { selectionKey: string; result: Promise<Course> }>();
   private active = new Map<string, AbortController>();
   constructor(
@@ -362,8 +365,7 @@ export class Production {
           const settings = speechFor(course, slide);
           if (slide.videoModel === 'heygem-local' && settings.model !== 'index-tts2')
             throw new Error('服务器本地路线需要 IndexTTS2 配音或已导入的录音。');
-          const voiceId = course.speaker.voiceIds[settings.model];
-          if (!voiceId) throw new Error('请先在讲师档案中为当前模型复刻音色，或导入真人录音。');
+          const voice = await this.speechInput(course, settings.model, signal);
           const lineBreaks = segment.text.match(/\n+$/)?.[0].length ?? 0;
           const spoken = lineBreaks ? segment.text.trimEnd() : segment.text;
           const job = await this.cloud.generate(
@@ -373,7 +375,7 @@ export class Production {
               text: segment.text,
               ssml: toSSML(spoken, lineBreaks ? { ...settings, sentencePauseMs: 0 } : settings),
               speed: settings.speed,
-              voiceId,
+              ...voice,
               fingerprint: segmentFingerprint(course, slide, segment, 'audio'),
             },
             remaining,
@@ -610,18 +612,43 @@ export class Production {
     });
     return asset.id;
   }
+  private async speechInput(course: Course, model: SpeechModel, signal: AbortSignal) {
+    const reference = course.speaker.voiceAssetId;
+    if (model !== 'index-tts2' || !reference) {
+      const voiceId = course.speaker.voiceIds[model];
+      if (!voiceId) throw new Error(model === 'index-tts2'
+        ? '请在讲师档案导入参考录音，或为本页导入真人录音。'
+        : '请先在讲师档案中为当前模型复刻音色，或导入真人录音。');
+      return { voiceId };
+    }
+    const scope = fingerprint([this.store.settings().cloudUrl, this.cloud.account?.id, reference]);
+    const cached = this.speechReferences.get(course);
+    if (cached?.scope === scope && cached.expires > Date.now()) return { audioAssetId: cached.asset };
+    const dir = mkdtempSync(path.join(tmpdir(), 'mooc-tts-reference-'));
+    try {
+      const wav = path.join(dir, 'reference.wav');
+      await this.media.normalizeAudio(this.store.assetPath(course.id, reference), wav, signal);
+      signal.throwIfAborted();
+      const asset = await this.cloud.upload(wav, '讲师参考录音');
+      // An input belongs to one account and expires after 24 hours. Reuse it throughout this batch.
+      this.speechReferences.set(course, { asset, scope, expires: Date.now() + 23 * 3600000 });
+      return { audioAssetId: asset };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   async previewVoice(courseId: string) {
-    const c = this.store.get(courseId),
-      model = c.speech.model,
-      voiceId = c.speaker.voiceIds[model];
-    if (!voiceId) throw new Error('请先创建或选择音色。');
-    const { text, key, name } = voicePreviewFile(model, voiceId);
+    const c = this.store.get(courseId), model = c.speech.model;
+    const voiceKey = speechVoiceKey(c, model);
+    if (!voiceKey) throw new Error(model === 'index-tts2' ? '请先导入讲师参考录音。' : '请先创建或选择音色。');
+    const { text, key, name } = voicePreviewFile(model, voiceKey);
     const previous = c.assets.find((a) => a.name === name);
     if (previous) return previous.id;
+    const signal = new AbortController().signal;
     const job = await this.cloud.generate(
-      { kind: 'speech', model, voiceId, text, fingerprint: key },
-      { micros: 3000 },
-      new AbortController().signal,
+      { kind: 'speech', model, ...await this.speechInput(c, model, signal), text, fingerprint: key },
+      { micros: model === 'index-tts2' ? 0 : 3000 },
+      signal,
       () => {},
     );
     const dir = path.join(this.store.courseRoot(courseId), 'voice');

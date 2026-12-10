@@ -241,14 +241,15 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     const media: Record<string, any> = {};
     for (const field of ['audioAssetId', 'videoAssetId', 'imageAssetId'] as const)
       if (input[field]) media[field] = await objects.owned(user.id, input[field]!);
+    const referenceSpeech = input.kind === 'speech' && model.acceptsSpeechReference && !!input.audioAssetId;
     if (input.kind === 'speech') {
       if (!input.text?.trim()) throw new Error('讲稿不能为空');
-      const [voice] = await db.query('SELECT * FROM voices WHERE id=$1 AND user_id=$2 AND model=$3', [
-        input.voiceId ?? '',
-        user.id,
-        input.model,
-      ]);
-      if (!voice) throw new Error('请先为当前模型复刻本人音色');
+      if (!referenceSpeech) {
+        const [voice] = await db.query('SELECT id FROM voices WHERE id=$1 AND user_id=$2 AND model=$3', [
+          input.voiceId ?? '', user.id, input.model,
+        ]);
+        if (!voice) throw new Error(model.acceptsSpeechReference ? '请先导入讲师参考录音' : '请先为当前模型复刻本人音色');
+      }
       if (input.ssml) {
         if (XMLValidator.validate(input.ssml) !== true || /<!|<\?|https?:|src\s*=/i.test(input.ssml))
           throw new Error('SSML 不合法');
@@ -260,7 +261,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
           [...input.ssml.matchAll(/alias="([^"]*)"/g)].map((m) => m[1]).join('');
       }
     }
-    if (['clone', 'lipsync', 'avatar'].includes(input.kind)) {
+    if (referenceSpeech || ['clone', 'lipsync', 'avatar'].includes(input.kind)) {
       if (!media.audioAssetId?.mime.startsWith('audio/')) throw new Error('缺少有效音频');
       const temp = path.join(objects.directory, `${randomUUID()}.wav`);
       writeFileSync(temp, await objects.read(input.audioAssetId!));

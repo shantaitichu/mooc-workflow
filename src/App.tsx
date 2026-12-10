@@ -85,6 +85,7 @@ import {
   validateCourse,
   clockText,
   voicePreviewFile,
+  speechVoiceKey,
   withLocalPresenter,
 } from '../shared/domain';
 import { api, isPreview } from './api';
@@ -426,7 +427,8 @@ export default function App() {
   const generatedPages = course?.slides.filter((s) => slideStatus(course, s) === 'generated').length ?? 0;
   const artifact = course && slide ? currentArtifact(course, slide, 'composition') : undefined;
   const options = course && slide ? compositionFor(course, slide) : undefined;
-  const voiceId = course?.speaker.voiceIds[course.speech.model];
+  const referenceTts = course?.speech.model === 'index-tts2';
+  const voiceId = course && speechVoiceKey(course, course.speech.model);
   const activeAudition = audition && audition.course === course?.id && audition.voice === voiceId ? audition.asset : undefined;
   const sampleName = view === 'speaker' && course && voiceId ? voicePreviewFile(course.speech.model, voiceId).name : undefined;
   const auditionAsset = activeAudition ?? (sampleName && course?.assets.find(a => a.kind === 'audio' && a.name === sampleName)?.id);
@@ -1312,7 +1314,7 @@ export default function App() {
                             </select>
                           </Field>
                           {slide.videoModel === 'heygem-local' && <>
-                            <p className="subtle-note">在讲师档案选择 IndexTTS 2 并创建音色。HeyGem 依次使用动态待机视频、人物动作视频或清晰的正面照片，保留原背景。</p>
+                            <p className="subtle-note">IndexTTS 2 直接使用讲师参考录音配音。HeyGem 依次使用动态待机视频、人物动作视频或清晰的正面照片，保留原背景。</p>
                             {!localPresenter && <Button onClick={() => {
                               update(c => {
                                 c.speech.model = 'index-tts2';
@@ -1847,8 +1849,8 @@ export default function App() {
                   </div>
                 </section>
                 <section className="card voice-studio">
-                  <h2>专属音色</h2>
-                  <Field label="复刻模型">
+                  <h2>{referenceTts ? '参考录音配音' : '专属音色'}</h2>
+                  <Field label={referenceTts ? '配音模型' : '复刻模型'}>
                     <select
                       value={course.speech.model}
                       disabled={localPresenter}
@@ -1866,7 +1868,9 @@ export default function App() {
                         <option value="index-tts2">{ttsName}</option>}
                     </select>
                   </Field>
-                  <Field label="可用音色">
+                  {(!referenceTts || (!course.speaker.voiceAssetId &&
+                    (course.speaker.voiceIds['index-tts2'] || voiceList.some(v => v.model === 'index-tts2')))) &&
+                  <Field label={referenceTts ? '已有本地音色' : '可用音色'}>
                     <select
                       value={course.speaker.voiceIds[course.speech.model] ?? ''}
                       disabled={!state?.account}
@@ -1894,14 +1898,14 @@ export default function App() {
                           </option>
                         ))}
                     </select>
-                  </Field>
+                  </Field>}
                   <Button
-                    disabled={!course.speaker.voiceIds[course.speech.model] || !!busy}
+                    disabled={!voiceId || !!busy}
                     onClick={() =>
                       void act('生成音色试听', () =>
                         beforeNative(async (c) => {
                           const asset = await api.previewVoice(c.id);
-                          setAudition({ course: c.id, asset, voice: c.speaker.voiceIds[c.speech.model]! });
+                          setAudition({ course: c.id, asset, voice: speechVoiceKey(c, c.speech.model)! });
                         }),
                       )
                     }
@@ -1910,14 +1914,15 @@ export default function App() {
                   </Button>
                   <p className="subtle-note">
                     {course.speech.model === 'index-tts2'
-                      ? '参考录音保存在服务器。试听和配音使用本地 IndexTTS 2。'
+                      ? (course.speaker.voiceAssetId ? '试听和逐页配音直接使用上方的讲师参考录音。'
+                        : course.speaker.voiceIds['index-tts2'] ? '当前使用已保存的本地音色。' : '在上方「音色参考」导入一段清晰的讲师录音即可配音。')
                       : '试听句「大家好，欢迎来到今天的课程。」首次按短句配音计费，之后可重复播放。'}
                   </p>
                   {auditionAsset && <>
                     <audio controls autoPlay={!!activeAudition} src={api.mediaUrl(course.id, auditionAsset)} />
                     <OpenMediaLocation courseId={course.id} id={auditionAsset} label="打开试听文件保存位置" />
                   </>}
-                  <Button
+                  {!referenceTts && <Button
                     primary
                     onClick={() =>
                       void act('复刻音色', () =>
@@ -1930,8 +1935,8 @@ export default function App() {
                   >
                     <Volume2 size={16} />
                     创建专属音色
-                  </Button>
-                  <Button
+                  </Button>}
+                  {(!referenceTts || course.speaker.voiceIds['index-tts2']) && <Button
                     onClick={() =>
                       void act(course.speech.model === 'index-tts2' ? '删除本地音色' : '删除云端音色', () =>
                         beforeNative(async (c) => {
@@ -1940,8 +1945,8 @@ export default function App() {
                       )
                     }
                   >
-                    {course.speech.model === 'index-tts2' ? '删除本地 IndexTTS 音色' : '删除云端音色'}
-                  </Button>
+                    {course.speech.model === 'index-tts2' ? '删除已保存的本地音色' : '删除云端音色'}
+                  </Button>}
                 </section>
                 <section className="card">
                   <h2>发音词典</h2>
@@ -2271,7 +2276,7 @@ export default function App() {
                       onChange={(e) => setSettings({ ...settings, cloudUrl: e.target.value })}
                     />
                   </Field>
-                  <p className="subtle-note">{localPresenter ? '登录后可创建本地音色并提交生成任务。' : '供应商密钥只配置在服务端。此处连接你部署的慕课云服务。'}</p>
+                  <p className="subtle-note">{localPresenter ? '登录后可使用讲师参考录音试听和生成课程。' : '供应商密钥只配置在服务端。此处连接你部署的慕课云服务。'}</p>
                   <Button
                     onClick={() =>
                       void act('保存服务地址', async () => {

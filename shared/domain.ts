@@ -166,6 +166,11 @@ export const segmentsFor = (slide: Slide): Segment[] =>
     : slide.segments;
 const assetHash = (course: Course, assetId?: string) =>
   course.assets.find((a) => a.id === assetId)?.sha256 ?? assetId;
+export function speechVoiceKey(course: Course, model: SpeechSettings['model']) {
+  if (model === 'index-tts2' && course.speaker.voiceAssetId)
+    return 'reference:' + assetHash(course, course.speaker.voiceAssetId);
+  return course.speaker.voiceIds[model];
+}
 export function heyGemSource(course: Course) {
   for (const id of [course.speaker.idleAssetId, course.speaker.videoAssetId]) {
     const asset = course.assets.find((a) => a.id === id && a.kind === 'video');
@@ -183,7 +188,7 @@ export function segmentFingerprint(
   stage: 'audio' | 'video',
 ): string {
   const speech = speechFor(course, slide);
-  const voiceId = course.speaker.voiceIds[speech.model];
+  const voiceId = speechVoiceKey(course, speech.model);
   const audio = fingerprint(
     slide.recordedAudioId
       ? { stage: 'audio', version: 1, recording: assetHash(course, slide.recordedAudioId) }

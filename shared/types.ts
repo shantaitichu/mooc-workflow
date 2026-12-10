@@ -214,6 +214,7 @@ export interface LedgerEntry {
   description: string;
 }
 export interface ModelEntry {
+  acceptsSpeechReference?: boolean;
   id: string;
   name: string;
   kind: JobKind;

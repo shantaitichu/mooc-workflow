@@ -105,10 +105,16 @@ export class LocalModels {
     await writeFile(target, await this.objects.read(id), { mode: 0o600, flag: 'wx' });
   }
   private async synthesize(input: GenerationInput, userId: string, dir: string): Promise<ProviderResult> {
-    const [row] = await this.objects.db.query('SELECT provider_id FROM voices WHERE id=$1 AND user_id=$2 AND model=$3',
-      [input.voiceId ?? '', userId, indexTts]);
-    if (!row) throw new Error('本地音色已删除或不属于当前账号');
-    const reference = this.voicePath(row.provider_id);
+    let reference: string;
+    if (input.audioAssetId) {
+      reference = path.join(dir, 'reference.wav');
+      await this.writeInput(userId, input.audioAssetId, reference);
+    } else {
+      const [row] = await this.objects.db.query('SELECT provider_id FROM voices WHERE id=$1 AND user_id=$2 AND model=$3',
+        [input.voiceId ?? '', userId, indexTts]);
+      if (!row) throw new Error('请导入讲师参考录音，或选择当前账号已有的本地音色');
+      reference = this.voicePath(row.provider_id);
+    }
     const output = path.join(dir, 'speech.wav');
     const pcm = path.join(dir, 'speech.pcm');
     const fragment = path.join(dir, 'fragment.wav');
@@ -184,7 +190,7 @@ export function createPlugin(objects: ObjectStore, env: NodeJS.ProcessEnv): Mode
   const local = new LocalModels(objects, env);
   const enabled = new Set((env.ENABLED_VERIFIED_MODELS ?? '').split(',').map(id => id.trim()));
   const models = [
-    { id: indexTts, name: 'IndexTTS 2（服务器本地）', kind: 'speech' as const, unit: '万字符' },
+    { id: indexTts, name: 'IndexTTS 2（服务器本地）', kind: 'speech' as const, unit: '万字符', acceptsSpeechReference: true },
     { id: heyGem, name: 'HeyGem（服务器本地）', kind: 'lipsync' as const, unit: '分钟', maxDurationMs: maxPresenterVideoMs },
   ].map(model => {
     const reason = localModelIssue(model.id, env) ?? (enabled.has(model.id) ? undefined : '服务器尚未启用此模型');
