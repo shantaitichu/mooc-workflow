@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { resolveTrack } from '../shared/motion-track';
 import type { Course, Slide, CompositionSettings } from '../shared/types';
@@ -7,9 +7,20 @@ import { canvasTitleColor, geometry, maxDeckScale, minDeckScale } from '../share
 import { api } from './api';
 import { SyncedVideo } from './SyncedVideo';
 import { PresenterVideo, useIdleDimensions } from './PresenterVideo';
+import { useMotionPlacements } from './useMotionPlacement';
 import { CaptionLayer } from './CaptionLayer';
+import type { MotionJoinPreviews } from './useMotionJoinPreviews';
 import './layout-stage.css';
 
+type Action = {
+  assetId: string;
+  startMs: number;
+  durationMs: number;
+  sourceMs: number;
+  inMs?: number;
+  local: boolean;
+  cueId?: string;
+};
 type Box = ReturnType<typeof geometry>['deck'];
 const corners = ['nw', 'ne', 'se', 'sw'] as const;
 type Handle = (typeof corners)[number];
@@ -54,6 +65,7 @@ export function LayoutStage({
   playing,
   caption,
   presenterId,
+  motionJoins,
   join,
   passive = false,
 }: {
@@ -65,12 +77,13 @@ export function LayoutStage({
   playing: boolean;
   caption: string;
   presenterId?: string;
+  motionJoins: MotionJoinPreviews;
   join?: { src: string; startMs: number };
   passive?: boolean;
 }) {
   const [draft, setDraft] = useState<{ slideId: string; settings: Partial<CompositionSettings> }>();
   const options = compositionFor(course, slide);
-  const { deck, person, margin } = geometry(
+  const { deck, person, presenterTravelY, margin } = geometry(
     draft?.slideId === slide.id && !playing ? { ...options, ...draft.settings } : options,
   );
   const svg = useRef<SVGSVGElement>(null);
@@ -99,6 +112,7 @@ export function LayoutStage({
     deck: Box;
     picture: Box;
     person: Box;
+    presenterTravelY: number;
     presenterX: number;
     presenterY: number;
   } | null>(null);
@@ -129,6 +143,7 @@ export function LayoutStage({
       deck,
       picture,
       person,
+      presenterTravelY,
       presenterX: options.presenterX,
       presenterY: options.presenterY,
     };
@@ -147,7 +162,7 @@ export function LayoutStage({
     if (d.handle === 'person') {
       return {
         presenterX: Math.round((d.presenterX + (100 * dx) / (stageWidth - d.person.w)) * 10) / 10,
-        presenterY: Math.round((d.presenterY + (100 * dy) / (stageHeight - d.person.h)) * 10) / 10,
+        presenterY: Math.round((d.presenterY + (100 * dy) / d.presenterTravelY) * 10) / 10,
       };
     }
     if (d.handle === 'deck')
@@ -172,29 +187,32 @@ export function LayoutStage({
   }
   const presenterTime = Math.min(timeMs, Math.max(0, (Math.round(durationMs / 40) - 1) * 40));
   const usesPhoto = slide.videoModel === 'omnihuman-1.5';
-  type Action = { assetId: string; startMs: number; durationMs: number; sourceMs: number; inMs?: number };
-  let action: Action | undefined, upcoming: Action | undefined;
-  try {
-    if (!presenterId && !usesPhoto && !slide.motionId) {
-      for (const cue of resolveTrack(course, slide, durationMs)) {
-        if (cue.startMs > presenterTime + 600) break;
-        if (cue.startMs + cue.durationMs <= presenterTime || !readyMotion(course, cue.motion)) continue;
-        const clip = {
-          assetId: cue.asset.id,
-          startMs: cue.startMs,
-          durationMs: cue.durationMs,
-          sourceMs: cue.sourceMs,
-          inMs: cue.inMs,
-        };
-        if (cue.startMs <= presenterTime) action = clip;
-        else {
-          upcoming = clip;
-          break;
-        }
-      }
+  const track = useMemo(() => {
+    if (presenterId || usesPhoto) return [];
+    try {
+      return resolveTrack(course, slide, durationMs).filter((cue) => readyMotion(course, cue.motion));
+    } catch {
+      return []; // Invalid markers remain editable in the track.
     }
-  } catch {
-    /* invalid markers remain editable in the track */
+  }, [course, slide, durationMs, presenterId, usesPhoto]);
+  let action: Action | undefined, upcoming: Action | undefined;
+  for (const cue of track) {
+    if (cue.startMs > presenterTime + 600) break;
+    if (cue.startMs + cue.durationMs <= presenterTime) continue;
+    const clip = {
+      cueId: cue.cue.id,
+      assetId: cue.asset.id,
+      startMs: cue.startMs,
+      durationMs: cue.durationMs,
+      sourceMs: cue.sourceMs,
+      inMs: cue.inMs,
+      local: cue.motion.origin === 'local',
+    };
+    if (cue.startMs <= presenterTime) action = clip;
+    else {
+      upcoming = clip;
+      break;
+    }
   }
   const bg = course.assets.find((a) => a.id === slide.backgroundAssetId);
   const url = (id: string) => api.mediaUrl(course.id, id);
@@ -212,31 +230,85 @@ export function LayoutStage({
     1000;
   const idle = course.assets.find((a) => a.id === course.speaker.idleAssetId && a.info.transparent);
   const idleDimensions = useIdleDimensions(idle && !usesPhoto ? url(idle.id) : undefined, idle?.info);
-  const legacy = course.speaker.motions.find(
-    (m) => m.id === slide.motionId && readyMotion(course, m) && m.reviewed,
-  );
-  const legacyAsset = legacy && course.assets.find((a) => a.id === legacy.assetId);
+  const legacy =
+    !slide.motionTrack?.length &&
+    course.speaker.motions.find((m) => m.id === slide.motionId && readyMotion(course, m) && m.reviewed);
+  const legacyAsset = legacy ? course.assets.find((a) => a.id === legacy.assetId) : undefined;
   const clipMs = legacyAsset?.info.durationMs;
-  if (legacyAsset && clipMs && (legacy.loopable || presenterTime < clipMs)) {
+  if (legacy && legacyAsset && clipMs && (legacy.loopable || presenterTime < clipMs)) {
     const startMs = Math.floor(presenterTime / clipMs) * clipMs;
     action = {
       assetId: legacyAsset.id,
+      local: legacy.origin === 'local',
       startMs,
       durationMs: Math.min(clipMs, durationMs - startMs),
       sourceMs: clipMs,
     };
   }
   const activeAction = !presenterId && !usesPhoto ? action : undefined;
-  const presenter = (id: string, time: number, fromDriver: boolean, play = playing) => (
-    <PresenterVideo
-      box={person}
-      src={url(id)}
-      info={course.assets.find((a) => a.id === id)?.info}
-      driverReference={fromDriver ? idleDimensions : undefined}
-      time={time}
-      playing={play && timeMs < durationMs}
-    />
-  );
+  const localIdle =
+    !presenterId && !usesPhoto && options.layout !== 'slides' && !slide.keepBackgroundAudio
+      ? idle
+      : undefined;
+  const localIds =
+    legacy && legacy.origin === 'local'
+      ? [legacy.assetId]
+      : track
+          .filter(
+            (cue) =>
+              cue.motion.origin === 'local' &&
+              !(cue.cue.id in motionJoins && motionJoins[cue.cue.id] !== null),
+          )
+          .map((cue) => cue.asset.id);
+  const placementFor = useMotionPlacements(course.id, localIdle?.id, localIds);
+  const needsJoinedClip = (clip: Action) =>
+    !!clip.cueId && clip.cueId in motionJoins && motionJoins[clip.cueId] !== null;
+  const mediaFor = (clip: Action) => (clip.cueId ? motionJoins[clip.cueId] : undefined);
+  const clipKey = (clip: Action) =>
+    course.id +
+    '/' +
+    (clip.cueId ?? clip.assetId) +
+    '/' +
+    clip.startMs +
+    '/' +
+    (mediaFor(clip)?.key ?? clip.assetId);
+  const [decodedClips, setDecodedClips] = useState<ReadonlySet<string>>(() => new Set());
+  const onClipDecoded = useCallback((key: string, ready: boolean) => {
+    setDecodedClips((previous) => {
+      if (previous.has(key) === ready) return previous;
+      const next = new Set(previous);
+      if (ready) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const showAction =
+    activeAction &&
+    (!join || timeMs < join.startMs) &&
+    (needsJoinedClip(activeAction)
+      ? !!mediaFor(activeAction) && decodedClips.has(clipKey(activeAction))
+      : !activeAction.local ||
+        !localIdle ||
+        (placementFor(activeAction.assetId) !== undefined && decodedClips.has(clipKey(activeAction))));
+  const presenter = (id: string, time: number, fromDriver: boolean, play = playing, clip?: Action) => {
+    const joined = clip && mediaFor(clip);
+    if (clip && needsJoinedClip(clip) && !joined) return null;
+    const localPlacement = clip?.local && localIdle && !joined;
+    return (
+      <PresenterVideo
+        box={person}
+        src={joined?.url ?? url(id)}
+        info={joined ? idle?.info : course.assets.find((a) => a.id === id)?.info}
+        driverReference={fromDriver && !joined ? idleDimensions : undefined}
+        localCanvas={localPlacement ? idleDimensions : undefined}
+        placement={localPlacement ? placementFor(id) : undefined}
+        decodeKey={clip && (joined || localPlacement) ? clipKey(clip) : undefined}
+        onDecoded={onClipDecoded}
+        time={time}
+        playing={play && timeMs < durationMs}
+      />
+    );
+  };
   const assetId = slide.assetId;
   const showDeck = assetId && options.layout !== 'presenter';
   const visibleLeft = Math.max(0, picture.x),
@@ -322,7 +394,7 @@ export function LayoutStage({
       </g>
       {options.layout !== 'slides' && !slide.keepBackgroundAudio && (
         <g className="movable-person" onPointerDown={(e) => begin(e, 'person')} aria-label="拖动讲师位置">
-          <g opacity={(join && timeMs >= join.startMs) || activeAction ? 0 : 1}>
+          <g opacity={(join && timeMs >= join.startMs) || showAction ? 0 : 1}>
             {presenterId ? (
               presenter(presenterId, presenterTime / 1000, !usesPhoto)
             ) : !usesPhoto && idle ? (
@@ -359,16 +431,19 @@ export function LayoutStage({
             (clip) =>
               clip && (
                 <g
-                  key={clip.assetId + ':' + clip.startMs}
-                  visibility={clip === activeAction ? 'visible' : 'hidden'}
+                  key={clipKey(clip)}
+                  visibility={clip === activeAction && showAction ? 'visible' : 'hidden'}
                 >
                   {presenter(
                     clip.assetId,
-                    ((clip.inMs ?? 0) +
-                      (Math.max(0, presenterTime - clip.startMs) * clip.sourceMs) / clip.durationMs) /
-                      1000,
-                    true,
+                    mediaFor(clip)
+                      ? Math.max(0, presenterTime - clip.startMs) / 1000
+                      : ((clip.inMs ?? 0) +
+                          (Math.max(0, presenterTime - clip.startMs) * clip.sourceMs) / clip.durationMs) /
+                          1000,
+                    !clip.local,
                     playing && clip === activeAction,
+                    clip,
                   )}
                 </g>
               ),

@@ -57,7 +57,7 @@
     "appId": "cn.moocstudio.desktop",
     "productName": "慕课工坊",
     "directories": {
-      "output": "release/direct-export"
+      "output": "release/presenter-scaling"
     },
     "files": [
       "dist/**",

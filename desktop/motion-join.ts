@@ -1,0 +1,118 @@
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fingerprint } from '../shared/domain';
+import { driverAperture } from '../shared/presenter-frame';
+import type { Asset, MotionAsset } from '../shared/types';
+import { actorInput, fitAction, idlePhaseFrame, nativeTrack, sourceFrame } from './actor-video';
+import { probe } from './media';
+import { getMotionPlacement } from './motion-placement';
+import { run } from './process';
+import type { WorkspaceStore } from './store';
+
+type MotionWindow = {
+  startMs: number;
+  durationMs: number;
+  sourceMs?: number;
+  inMs?: number;
+  /** Position of the gesture marker relative to this visible window, after timeline clipping. */
+  anchorMs?: number;
+};
+type Prepared = { key: string; file: string };
+const pending = new Map<string, Promise<Prepared>>();
+const waiting: Array<() => void> = [];
+let active = 0;
+
+export function motionJoinPath(store: WorkspaceStore, courseId: string, key: string) {
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('动作衔接缓存标识无效。');
+  return path.join(store.courseRoot(courseId), 'renders', 'motion-joins', key + '.webm');
+}
+
+// The preview and lip-sync driver read the same immutable file. It already includes the source
+// time mapping and registration on the idle canvas, so neither consumer should apply them again.
+export async function prepareMotionJoin(
+  store: WorkspaceStore,
+  courseId: string,
+  idle: Asset,
+  motion: MotionAsset,
+  asset: Asset,
+  clip: MotionWindow,
+  ffmpeg: string,
+): Promise<Prepared> {
+  const idleFile = store.assetPath(courseId, idle.id);
+  const motionFile = store.assetPath(courseId, asset.id);
+  const info = (item: Asset, file: string) =>
+    item.info.width && item.info.height && item.info.durationMs && item.info.videoCodec
+      ? item.info
+      : probe(file, store.settings().ffprobePath);
+  const [ idleInfo, motionInfo ] = await Promise.all([info(idle, idleFile), info(asset, motionFile)]);
+  const canvas = sourceFrame(idleInfo);
+  const start = Math.round(clip.startMs / 40);
+  const frames = Math.round((clip.startMs + clip.durationMs) / 40) - start;
+  if (!idleInfo.durationMs || !Number.isInteger(frames) || frames < 1 || start < 0)
+    throw new Error('动作的有效时间或待机时长无效。');
+  const placement = motion.origin === 'local'
+    ? await getMotionPlacement(store, courseId, idle, asset, ffmpeg)
+    : undefined;
+  const crop = placement ? undefined : driverAperture(canvas, sourceFrame(motionInfo));
+  const spec = {
+    ...canvas,
+    frames,
+    phaseFrame: idlePhaseFrame(start, idleInfo.durationMs),
+    inMs: clip.inMs ?? 0,
+    speed: clip.sourceMs ? Math.min(1, frames * 40 / clip.sourceMs) : 1,
+    anchor: clip.anchorMs == null ? null : Math.round(clip.anchorMs / 40),
+    idleFilter: nativeTrack,
+    motionFilter: fitAction(canvas, crop, placement),
+  };
+  const key = fingerprint({
+    version: 1,
+    idle: idle.sha256 || idle.id,
+    motion: asset.sha256 || asset.id,
+    idleCodec: idleInfo.videoCodec,
+    motionCodec: motionInfo.videoCodec,
+    ...spec,
+  });
+  const file = motionJoinPath(store, courseId, key);
+  const result = { key, file };
+  if (existsSync(file)) return result;
+  const existing = pending.get(file);
+  if (existing) return existing;
+  const prepare = async () => {
+    // A course can preload many cues. Limit concurrent optical flow and VP9 encoders.
+    if (active < 2) active++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      if (existsSync(file)) return result;
+      const parent = path.dirname(file);
+      mkdirSync(parent, { recursive: true });
+      const dir = mkdtempSync(path.join(parent, '.building-'));
+      try {
+        const config = path.join(dir, 'input.json');
+        const output = path.join(dir, 'motion.webm');
+        writeFileSync(config, JSON.stringify({
+          kind: 'motion-join', ...spec, ffmpeg, output,
+          idleInput: actorInput(idleFile, idleInfo.videoCodec),
+          motionInput: actorInput(motionFile, motionInfo.videoCodec),
+        }));
+        const helper = [
+          process.resourcesPath && path.join(process.resourcesPath, 'resources'),
+          path.resolve('resources'),
+        ].filter(Boolean).map((root) => path.join(root!, 'page-join', 'page-join.exe')).find(existsSync);
+        if (!helper) throw new Error('缺少本地动作衔接组件，请运行 npm run setup:joins 或使用完整客户端。');
+        await run(helper, [config], { timeoutMs: 900000 });
+        if (!existsSync(file)) renameSync(output, file);
+        return result;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      const resume = waiting.shift();
+      if (resume) resume();
+      else active--;
+    }
+  };
+  const job = prepare().finally(() => pending.delete(file));
+  pending.set(file, job);
+  return job;
+}
+

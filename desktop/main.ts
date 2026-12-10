@@ -1,3 +1,6 @@
+import { motionJoinPath, prepareMotionJoin } from './motion-join';
+import { motionJoinTiming, resolveTrack } from '../shared/motion-track';
+import { getMotionPlacement } from './motion-placement';
 import { pageJoin } from '../shared/page-join';
 import { joinPath, prepareJoin } from './page-join';
 import { mediaResponse } from './media-response';
@@ -14,8 +17,8 @@ import { findTool } from './process';
 import { MediaEngine, probe } from './media';
 import { CloudClient } from './cloud';
 import { Production } from './production';
-import { courseSchema, settingsSchema } from '../shared/validation';
-import { fingerprint } from '../shared/domain';
+import { courseSchema, motionTrackSchema, settingsSchema } from '../shared/validation';
+import { fingerprint, normalizeCourseTitle, readyMotion } from '../shared/domain';
 import type { Course, Capabilities, AssetKind, ExportOptions } from '../shared/types';
 
 const motionCutSchema = z.object({
@@ -73,6 +76,31 @@ async function main() {
     };
   }
   const handlers: Record<string, (...args: any[]) => any> = {
+    motionPlacement: async (id: unknown, idleId: unknown, actionId: unknown) => {
+      const course = store.get(z.uuid().parse(id));
+      const reference = z.uuid().parse(idleId), action = z.uuid().parse(actionId);
+      const idle = course.assets.find(a => a.id === reference && a.kind === 'video' && a.info.transparent);
+      const clip = course.assets.find(a => a.id === action && a.kind === 'video' && a.info.transparent);
+      if (!idle || !clip) return null;
+      return getMotionPlacement(store, course.id, idle, clip, await media.ffmpeg());
+    },
+    motionJoinPreview: async (id: unknown, slideId: unknown, cueId: unknown, duration: unknown, track: unknown, idleId: unknown) => {
+      const course = store.get(z.uuid().parse(id));
+      const target = z.uuid().parse(slideId), mark = z.uuid().parse(cueId);
+      const durationMs = z.number().int().positive().safe().parse(duration);
+      const reference = z.uuid().parse(idleId);
+      const slide = course.slides.find(s => s.id === target);
+      const idle = course.assets.find(a => a.id === reference && a.kind === 'video');
+      if (!slide || !idle?.info.transparent || !idle.info.durationMs) return null;
+      // The editor can move a cue before saving. Resolve the draft against this course's own assets.
+      const draft = { ...course, speaker: { ...course.speaker, idleAssetId: reference } };
+      const entries = resolveTrack(draft, { ...slide, motionTrack: motionTrackSchema.parse(track) }, durationMs);
+      const entry = entries.find(clip => clip.cue.id === mark);
+      if (!entry || entry.durationMs < 1 || !readyMotion(draft, entry.motion)) return null;
+      const { key } = await prepareMotionJoin(store, course.id, idle, entry.motion, entry.asset,
+        motionJoinTiming(entry), await media.ffmpeg());
+      return { key, url: `mooc://motion-join/${course.id}/${key}` };
+    },
     preparePageJoin: async (id: unknown, slideId: unknown, nextId: unknown, key: unknown) => {
       const course = store.get(z.uuid().parse(id));
       const selected = z.uuid().parse(slideId);
@@ -109,6 +137,14 @@ async function main() {
       const c = store.create(z.string().min(1).max(200).parse(title));
       changed();
       return c;
+    },
+    renameCourse: (id: unknown, value: unknown) => {
+      const title = normalizeCourseTitle(z.string().parse(value));
+      const course = store.get(z.uuid().parse(id));
+      if (course.title === title) return course;
+      const renamed = store.save({ ...course, title });
+      changed();
+      return renamed;
     },
     saveCourse: (value: unknown) => {
       const c = courseSchema.parse(value) as Course;
@@ -444,6 +480,11 @@ async function main() {
         const text = z.string().max(200).parse(url.searchParams.get('text'));
         const bytes = new Uint8Array(captionPng(text, size));
         return new Response(bytes, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' } });
+      }
+      if (url.hostname === 'motion-join') {
+        const [id, key] = url.pathname.slice(1).split('/');
+        const file = motionJoinPath(store, z.uuid().parse(id), z.string().regex(/^[0-9a-f]{64}$/).parse(key));
+        return mediaResponse(file, request);
       }
       if (url.hostname === 'join') {
         const [id, key] = url.pathname.slice(1).split('/');

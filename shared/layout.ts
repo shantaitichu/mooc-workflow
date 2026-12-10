@@ -1,4 +1,5 @@
 import type { CompositionSettings, Course, Layout } from './types';
+import { presenterSize } from './presenter-frame';
 import { defaultComposition } from './domain';
 export const minDeckScale = 10;
 export const maxDeckScale = 200;
@@ -49,10 +50,12 @@ export function geometry(o: CompositionSettings) {
   const deck = box(dw, (dw * 9) / 16, o.deckX ?? (o.layout === 'split' ? 8 : 50), o.deckY ?? 50);
   if (o.deckLeft !== undefined) deck.x = Math.round((1920 * o.deckLeft) / 100);
   if (o.deckTop !== undefined) deck.y = Math.round((1080 * o.deckTop) / 100);
-  const pw = Math.round((1920 * o.presenterScale) / 200) * 2;
+  const { w, h, alignmentHeight } = presenterSize(o.presenterScale);
+  const anchor = box(w, alignmentHeight, o.presenterX, o.presenterY);
   return {
     deck,
-    person: box(pw, Math.min(880, Math.round((pw * 1.5) / 2) * 2), o.presenterX, o.presenterY),
+    person: { ...anchor, y: anchor.y - (h - alignmentHeight) / 2, h },
+    presenterTravelY: 1080 - alignmentHeight,
     margin: Math.round((o.subtitleBottom ?? 6.25) * 10.8),
   };
 }

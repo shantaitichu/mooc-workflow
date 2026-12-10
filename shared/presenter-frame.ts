@@ -26,6 +26,14 @@ export function driverAperture(reference?: Dimensions, video?: Dimensions): Rect
   };
 }
 
+// The saved vertical position aligns a box up to 880 px high on the 1080p canvas.
+// Keep that alignment reference while allowing the media to grow around its centre.
+export function presenterSize(scalePercent: number) {
+  const w = 2 * Math.round((1920 * scalePercent) / 200);
+  const h = 2 * Math.round((w * 1.5) / 2);
+  return { w, h, alignmentHeight: Math.min(h, 880) };
+}
+
 export function fitPresenter(box: Rect, source: { w: number; h: number }): Rect {
   const scale = Math.min(box.w / source.w, box.h / source.h);
   const w = Math.max(2, 2 * Math.round((source.w * scale) / 2));
@@ -38,3 +46,10 @@ export function fitPresenter(box: Rect, source: { w: number; h: number }): Rect 
     h,
   };
 }
+
+export interface MotionPlacement {
+  canvas: { width: number; height: number };
+  /** Entire motion frame, in pixels of the idle canvas. Coordinates may be negative. */
+  rect: Rect;
+}
+

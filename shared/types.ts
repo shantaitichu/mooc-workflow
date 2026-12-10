@@ -301,9 +301,13 @@ export interface ProductionRequest {
 }
 export interface DesktopAPI {
   state(): Promise<WorkspaceState>;
+  motionJoinPreview(courseId: string, slideId: string, cueId: string, durationMs: number,
+    track: MotionCue[], idleId: string): Promise<{ url: string; key: string } | null>;
+  motionPlacement(courseId: string, idleId: string, actionId: string): Promise<import('./presenter-frame').MotionPlacement | null>;
   preparePageJoin(courseId: string, slideId: string, nextId: string, key: string): Promise<string | null>;
   previewColor(x: number, y: number): Promise<string>;
   createCourse(title: string): Promise<Course>;
+  renameCourse(id: string, title: string): Promise<Course>;
   saveCourse(course: Course): Promise<Course>;
   history(courseId: string): Promise<Course[]>;
   restoreVersion(courseId: string, revision: number): Promise<Course>;

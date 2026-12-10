@@ -1,3 +1,4 @@
+import { presenterSize } from './presenter-frame';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import type {
@@ -65,6 +66,11 @@ export function newSlide(title = '未命名页面'): Slide {
     keepBackgroundAudio: false,
     pagePauseMs: 600,
   };
+}
+export function normalizeCourseTitle(title: string): string {
+  const name = title.trim();
+  if (!name || name.length > 200) throw new Error('课程名称应为 1 至 200 个字符。');
+  return name;
 }
 export function newCourse(title: string): Course {
   const now = new Date().toISOString();
@@ -176,7 +182,7 @@ export function segmentFingerprint(
           },
   );
   if (stage === 'audio') return audio;
-  const motion = course.speaker.motions.find((m) => m.id === slide.motionId);
+  const motion = slide.motionTrack?.length ? undefined : course.speaker.motions.find((m) => m.id === slide.motionId);
   return fingerprint({
     stage: 'video',
     version: 1,
@@ -189,27 +195,46 @@ export function segmentFingerprint(
   });
 }
 export function slideFingerprint(course: Course, slide: Slide, stage: Stage = 'composition'): string {
-  if (stage === 'video')
+  if (stage === 'video') {
+    const alignLocalMotions = slide.videoModel !== 'omnihuman-1.5' && !slide.keepBackgroundAudio &&
+      compositionFor(course, slide).layout !== 'slides';
+    const motion = slide.motionTrack?.length ? undefined : course.speaker.motions.find((m) => m.id === slide.motionId);
     return fingerprint({
+      motionTrackJoin: alignLocalMotions && slide.motionTrack?.length ? 1 : undefined,
+      localMotionPlacement: alignLocalMotions && motion?.origin === 'local' ? 1 : undefined,
       pageVideo: slide.motionTrack?.length || slide.motionId ? 5 : 4,
       idle: assetHash(course, course.speaker.idleAssetId),
       track: slide.motionTrack?.length
         ? [...slide.motionTrack]
             .sort((a, b) => a.startMs - b.startMs)
-            .map((c) => [
-              c.startMs,
-              assetHash(course, course.speaker.motions.find((m) => m.id === c.motionId)?.assetId),
-              ...(c.anchorMs === undefined ? [] : [c.anchorMs]),
-            ])
+            .map((c) => {
+              const clip = course.speaker.motions.find((m) => m.id === c.motionId);
+              return [
+                c.startMs,
+                assetHash(course, clip?.assetId),
+                ...(c.anchorMs === undefined ? [] : [c.anchorMs]),
+                ...(alignLocalMotions && clip?.origin === 'local' ? ['idle-placement-v1'] : []),
+              ];
+            })
         : undefined,
       segments: segmentsFor(slide).map((s) => segmentFingerprint(course, slide, s, 'video')),
     });
+  }
   if (stage !== 'composition')
     return fingerprint(segmentsFor(slide).map((s) => segmentFingerprint(course, slide, s, stage)));
   const settings = compositionFor(course, slide);
   const caption = slide.subtitleText || stripPauses(slide.spokenText);
   const usesPresenter = settings.layout !== 'slides' && !slide.keepBackgroundAudio;
+  const size = presenterSize(settings.presenterScale);
+  // MediaKit renders on the idle canvas. The image-driven model may return another aspect ratio.
+  const idle = slide.videoModel !== 'omnihuman-1.5'
+    ? course.assets.find(a => a.id === course.speaker.idleAssetId)?.info
+    : undefined;
+  const oldHeightLimited = size.h > size.alignmentHeight &&
+    (!idle?.width || !idle.height || size.w * idle.height > size.alignmentHeight * idle.width);
   return fingerprint({
+    // The previous compositor used the alignment height as a hard limit on the media.
+    expandedPresenter: usesPresenter && oldHeightLimited ? true : undefined,
     // Recompose affected pages locally. Keep the keys of paid speech and lip-sync artifacts.
     version:
       usesPresenter ||
@@ -283,7 +308,7 @@ export function validateCourse(course: Course, audioOnly = false): string[] {
       if (+match[1] > 10000 || +match[1] < 50) issues.push(`第 ${i + 1} 页停顿须为 50–10000ms。`);
     if (audioOnly) return;
     if (slide.motionTrack?.length) {
-      if (slide.videoModel === 'omnihuman-1.5' || slide.motionId)
+      if (slide.videoModel === 'omnihuman-1.5')
         issues.push('动作时间线需要使用整页口型驱动路线。');
       if (
         slide.motionTrack.some((c) => !course.speaker.motions.some((m) => m.id === c.motionId && m.reviewed))
@@ -292,7 +317,7 @@ export function validateCourse(course: Course, audioOnly = false): string[] {
       if (new Set(slide.motionTrack.map((c) => Math.round(c.startMs / 40))).size !== slide.motionTrack.length)
         issues.push('同一帧存在重复动作。');
     }
-    if (slide.motionId && !course.speaker.motions.find((m) => m.id === slide.motionId && m.reviewed))
+    if (!slide.motionTrack?.length && slide.motionId && !course.speaker.motions.find((m) => m.id === slide.motionId && m.reviewed))
       issues.push(`第 ${i + 1} 页使用了未验收的动作。`);
   });
   return [...new Set(issues)];

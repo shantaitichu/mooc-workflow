@@ -1,3 +1,5 @@
+import { getMotionPlacement } from './motion-placement';
+import { prepareMotionJoin } from './motion-join';
 import { prepareJoin } from './page-join';
 import { savedCutFile } from './speaker-media';
 import { narrationDurations } from '../shared/edit-timeline';
@@ -17,7 +19,7 @@ import { driverAperture } from '../shared/presenter-frame';
 import { mkdtempSync, rmSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { maxPresenterVideoMs, matteModel, matteCost, readyMotion } from '../shared/domain';
-import { findSavedCut, resolveTrack, motionCutSpec, snapMs } from '../shared/motion-track';
+import { findSavedCut, resolveTrack, motionCutSpec, motionJoinTiming, snapMs } from '../shared/motion-track';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -32,6 +34,7 @@ import type {
   Artifact,
   Asset,
   MotionPreset,
+  MotionAsset,
   MotionCut,
   CloudJob,
 } from '../shared/types';
@@ -55,6 +58,16 @@ import { WorkspaceStore } from './store';
 import { MediaEngine, probe } from './media';
 import { CloudClient } from './cloud';
 import { run } from './process';
+
+// A cancelled batch releases its slot immediately; a preview sharing the render can still finish.
+function waitForSharedMotion<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
 
 export class Production {
   private batchIds = new WeakMap<Course, string>();
@@ -101,7 +114,8 @@ export class Production {
         (s.videoModel ?? 'mediakit-lipsync') === 'mediakit-lipsync'
       ) {
         this.idle(snapshot);
-        for (const id of [s.motionId, ...(s.motionTrack ?? []).map((t) => t.motionId)].filter(Boolean)) {
+        const motions = s.motionTrack?.length ? s.motionTrack.map(t => t.motionId) : [s.motionId].filter(Boolean);
+        for (const id of motions) {
           const m = snapshot.speaker.motions.find((m) => m.id === id);
           if (!m || !readyMotion(snapshot, m) || !m.reviewed)
             throw new Error('本页引用的动作需要按当前待机生成衔接并验收。');
@@ -391,7 +405,7 @@ export class Production {
         const model = slide.videoModel ?? 'mediakit-lipsync';
         if (cursor > (model === 'mediakit-lipsync' ? maxPresenterVideoMs : 30000))
           throw new Error('本页配音超过所选人物模型的单次时长上限，请拆成两页或缩短讲稿。');
-        const motion = course.speaker.motions.find((m) => m.id === slide.motionId);
+        const motion = slide.motionTrack?.length ? undefined : course.speaker.motions.find((m) => m.id === slide.motionId);
         let videoAssetId: string | undefined;
         let driverFrame: ReturnType<typeof sourceFrame> | undefined;
         if (model === 'mediakit-lipsync') {
@@ -402,35 +416,40 @@ export class Production {
           const track = resolveTrack(course, slide, cursor);
           if (track.some((t) => !readyMotion(course, t.motion)))
             throw new Error('本页有未经待机衔接处理的旧动作。');
-          const clips = await Promise.all(
-            track.map(async (t) => ({
-              file: this.store.assetPath(course.id, t.asset.id),
-              startMs: t.startMs,
-              durationMs: t.durationMs,
-              sourceMs: t.sourceMs,
-              inMs: t.inMs,
-              crop: driverAperture(driverFrame, await this.frame(course.id, t.asset)),
-            })),
-          );
+          const ffmpeg = await this.media.ffmpeg();
+          const clips: Parameters<typeof actorTrack>[4] = [];
+          for (const [index, entry] of track.entries()) {
+            signal.throwIfAborted();
+            progress('准备动作衔接 ' + (index + 1) + '/' + track.length + ' · ' + entry.motion.name);
+            const joined = await waitForSharedMotion(
+              prepareMotionJoin(this.store, course.id, idle, entry.motion, entry.asset, motionJoinTiming(entry), ffmpeg),
+              signal,
+            );
+            signal.throwIfAborted();
+            // The cached occurrence already spans the clipped source on the idle canvas at 25 fps.
+            clips.push({ file: joined.file, startMs: entry.startMs, durationMs: entry.durationMs });
+          }
           if (motion) {
             const asset = course.assets.find((a) => a.id === motion.assetId)!;
             const len = asset.info.durationMs!;
-            const crop = driverAperture(driverFrame, await this.frame(course.id, asset));
+            const position = motion.origin === 'local'
+              ? { placement: await getMotionPlacement(this.store, course.id, idle, asset, ffmpeg) }
+              : { crop: driverAperture(driverFrame, await this.frame(course.id, asset)) };
             for (let at = 0; at < cursor; at += len) {
               clips.push({
                 file: this.store.assetPath(course.id, motion.assetId),
+                codec: asset.info.videoCodec,
                 startMs: at,
                 durationMs: Math.min(len, cursor - at),
                 sourceMs: len,
                 inMs: 0,
-                crop,
+                ...position,
               });
               if (!motion.loopable) break;
             }
           }
           const driver = path.join(dir, 'performer.webm'),
             upload = path.join(dir, 'performer-input.mp4');
-          const ffmpeg = await this.media.ffmpeg();
           const idlePath = this.store.assetPath(course.id, idle.id);
           if (clips.length) {
             await actorTrack(
@@ -442,6 +461,7 @@ export class Production {
               cursor,
               driver,
               signal,
+              idle.info.videoCodec,
             );
             await matteInput(ffmpeg, driver, upload, undefined, undefined, signal);
           } else {
@@ -888,6 +908,7 @@ export class Production {
     const handleFrames = timing ? Math.min(6, Math.floor(timing.gestureFrames / 6)) : 0;
     const clip = {
       file: this.store.assetPath(course.id, asset.id),
+      codec: asset.info.videoCodec,
       startMs: 0,
       durationMs: duration,
       inMs: timing ? (timing.leadFrames - handleFrames) * 40 : 0,
@@ -904,6 +925,8 @@ export class Production {
       [clip],
       duration,
       output,
+      undefined,
+      idle.info.videoCodec,
     );
     const info = await probe(output, this.store.settings().ffprobePath);
     if (info.durationMs !== snapMs(duration) || !(await hasMatte(ffmpeg, output, duration)))

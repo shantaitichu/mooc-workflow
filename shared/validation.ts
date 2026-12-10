@@ -25,6 +25,12 @@ const composition = z.object({
   backgroundColor: z.string().regex(/^#[a-fA-F0-9]{6}$/),
   logoAssetId: z.uuid().optional(),
 });
+export const motionTrackSchema = z.array(z.object({
+  id: z.uuid(),
+  motionId: z.uuid(),
+  startMs: z.number().int().nonnegative(),
+  anchorMs: z.number().int().nonnegative().optional(),
+})).max(500);
 export const courseSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.uuid(),
@@ -62,17 +68,7 @@ export const courseSchema = z.object({
         compositionOverride: composition.partial().optional(),
         layoutPresetId: z.string().max(100).optional(),
         motionId: z.uuid().optional(),
-        motionTrack: z
-          .array(
-            z.object({
-              id: z.uuid(),
-              motionId: z.uuid(),
-              startMs: z.number().int().nonnegative(),
-              anchorMs: z.number().int().nonnegative().optional(),
-            }),
-          )
-          .max(500)
-          .optional(),
+        motionTrack: motionTrackSchema.optional(),
         videoTake: z.number().int().nonnegative().optional(),
         videoModel: z.enum(['mediakit-lipsync', 'omnihuman-1.5']).optional(),
         recordedAudioId: z.uuid().optional(),

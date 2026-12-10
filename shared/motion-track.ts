@@ -4,6 +4,8 @@ import { matteCost } from './domain';
 export const frameMs = 40;
 export const snapMs = (ms: number) => Math.max(0, Math.round(ms / frameMs) * frameMs);
 
+export const lastMotionFrameMs = (durationMs: number) => Math.max(0, snapMs(durationMs) - frameMs);
+
 export function findSavedCut(course: Course, cut: MotionCut) {
   return course.speaker.savedCuts?.find(
     (item) => item.sourceId === cut.sourceId && item.startMs === cut.startMs && item.endMs === cut.endMs,
@@ -35,7 +37,7 @@ export function resolveTrack(course: Course, slide: Slide, durationMs: number) {
     const startMs = snapMs(cue.startMs),
       next = ordered[i + 1];
     if (next && snapMs(next.startMs) === startMs) throw new Error('两个动作不能从同一帧开始。');
-    if (startMs >= durationMs)
+    if (startMs >= durationMs || startMs > lastMotionFrameMs(durationMs))
       throw new Error('动作「' + motion.name + '」起点超出本页配音，请移动或删除该标记。');
     const length = Math.max(frameMs, snapMs(asset.info.durationMs));
     const anchor = Math.min(length - frameMs, snapMs(cue.anchorMs ?? 0));
@@ -67,4 +69,15 @@ export function resolveTrack(course: Course, slide: Slide, durationMs: number) {
     inMs: start - origin,
     sourceMs: cue.anchorMs === undefined ? asset.info.durationMs! : end - start,
   }));
+}
+
+/** Effective source window after page boundaries and neighboring cues have been resolved. */
+export function motionJoinTiming(entry: ReturnType<typeof resolveTrack>[number]) {
+  return {
+    startMs: entry.startMs,
+    durationMs: entry.durationMs,
+    inMs: entry.inMs,
+    sourceMs: entry.sourceMs,
+    anchorMs: entry.cue.anchorMs === undefined ? undefined : snapMs(entry.cue.startMs) - entry.startMs,
+  };
 }

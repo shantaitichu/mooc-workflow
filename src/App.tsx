@@ -20,6 +20,7 @@ import {
   Play,
   Download,
   Save,
+  Pencil,
   MoreHorizontal,
   Check,
   CheckCircle2,
@@ -187,8 +188,9 @@ export default function App() {
   const courseRef = useRef<Course | undefined>(undefined);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
-  const [dialog, setDialog] = useState<'create' | 'generate' | 'retake' | 'export' | 'help' | null>(null);
+  const [dialog, setDialog] = useState<'create' | 'rename' | 'generate' | 'retake' | 'export' | 'help' | null>(null);
   const [newTitle, setNewTitle] = useState('');
+  const [renameTitle, setRenameTitle] = useState('');
   const [sampleId, setSampleId] = useState<string>();
   const [generationMode, setGenerationMode] = useState<ProductionMode>('full');
   const [budget, setBudget] = useState(30);
@@ -257,10 +259,12 @@ export default function App() {
     setSettings((s) => s ?? result.settings);
     setCourse((current) => {
       const next = result.courses.find((c) => c.id === current?.id) ?? result.courses[0];
+      if (current && next?.id === current.id && next.revision < current.revision) return current;
       if (!current || !dirtyRef.current) return next;
       if (!next || next.id !== current.id) return current;
       return {
         ...current,
+        title: next.title,
         revision: next.revision,
         assets: next.assets,
         artifacts: next.artifacts,
@@ -343,6 +347,19 @@ export default function App() {
     dirtyRef.current = false;
     setDirty(false);
     return saved;
+  }
+  async function renameCourse() {
+    if (!course || !renameTitle.trim()) return;
+    const saved = await api.renameCourse(course.id, renameTitle);
+    setState((current) => current && ({
+      ...current,
+      courses: current.courses.map((c) => c.id === saved.id && c.revision <= saved.revision ? saved : c),
+    }));
+    // Only the name was saved. Keep any draft script or layout edits and their dirty state.
+    setCourse((current) => current?.id === saved.id && current.revision <= saved.revision
+      ? { ...current, title: saved.title, revision: saved.revision, updatedAt: saved.updatedAt }
+      : current);
+    setDialog(null);
   }
   async function beforeNative(fn: (c: Course) => Promise<void>) {
     const saved = dirtyRef.current ? await save() : courseRef.current;
@@ -490,6 +507,20 @@ export default function App() {
                 </option>
               ))}
             </select>
+            {course && (
+              <button
+                className="icon-button"
+                aria-label="重命名课程"
+                title="重命名课程"
+                disabled={!!busy}
+                onClick={() => {
+                  setRenameTitle(course.title);
+                  setDialog('rename');
+                }}
+              >
+                <Pencil size={15} />
+              </button>
+            )}
           </div>
           <div className="top-actions">
             <span className="local-status">
@@ -2283,6 +2314,30 @@ export default function App() {
             <X size={16} />
           </button>
         </div>
+      )}
+      {dialog === 'rename' && course && (
+        <Modal title="重命名课程" close={() => { if (!busy) setDialog(null); }}>
+          <Field label="新课程名称">
+            <input
+              autoFocus
+              maxLength={200}
+              value={renameTitle}
+              onFocus={(event) => event.target.select()}
+              onChange={(event) => setRenameTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || busy) return;
+                if (event.key === 'Escape') setDialog(null);
+                if (event.key === 'Enter' && renameTitle.trim()) void act('重命名课程', renameCourse);
+              }}
+            />
+          </Field>
+          <div className="modal-actions">
+            <Button disabled={!!busy} onClick={() => setDialog(null)}>取消</Button>
+            <Button primary disabled={!!busy || !renameTitle.trim()} onClick={() => void act('重命名课程', renameCourse)}>
+              保存名称
+            </Button>
+          </div>
+        </Modal>
       )}
       {dialog === 'create' && (
         <Modal title="新建课程" close={() => setDialog(null)}>

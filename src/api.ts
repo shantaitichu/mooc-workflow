@@ -1,5 +1,5 @@
 import type { DesktopAPI, WorkspaceState, Course } from '../shared/types';
-import { newCourse, newSlide, updateNarration } from '../shared/domain';
+import { newCourse, newSlide, normalizeCourseTitle, updateNarration } from '../shared/domain';
 declare global {
   interface Window {
     mooc?: DesktopAPI;
@@ -32,7 +32,7 @@ function previewAPI(): DesktopAPI {
       ...updateNarration(newSlide(title), text, text.replace('[停顿500ms]', '')),
       originalText: text,
     }));
-    return {
+    const initial: WorkspaceState = {
       courses: [course],
       tasks: [],
       settings: {
@@ -51,10 +51,14 @@ function previewAPI(): DesktopAPI {
         dataDirectory: '浏览器预览 · 本地存储',
       },
     };
+    write(initial);
+    return initial;
   };
   const write = (state: WorkspaceState) => localStorage.setItem('mooc-preview', JSON.stringify(state));
   return {
     state: async () => read(),
+    motionPlacement: async () => null,
+    motionJoinPreview: async () => null,
     preparePageJoin: async () => null,
     previewColor: unsupported,
     createCourse: async (title) => {
@@ -63,6 +67,19 @@ function previewAPI(): DesktopAPI {
       s.courses.unshift(c);
       write(s);
       return c;
+    },
+    renameCourse: async (id, value) => {
+      const title = normalizeCourseTitle(value);
+      const state = read();
+      const course = state.courses.find((item) => item.id === id);
+      if (!course) throw new Error('课程不存在');
+      if (course.title !== title) {
+        course.title = title;
+        course.revision++;
+        course.updatedAt = new Date().toISOString();
+        write(state);
+      }
+      return course;
     },
     saveCourse: async (course) => {
       const s = read();

@@ -1,3 +1,4 @@
+import type { MotionPlacement } from '../shared/presenter-frame';
 import { motionCutSpec } from '../shared/motion-track';
 import path from 'node:path';
 import { run } from './process';
@@ -36,8 +37,27 @@ export function sourceFrame(info: { width?: number; height?: number }): Frame {
   return { width: 2 * Math.ceil(info.width / 2), height: 2 * Math.ceil(info.height / 2) };
 }
 const evenPad = 'pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0';
-const nativeTrack = 'fps=25,format=yuva420p,' + evenPad + ',setsar=1';
-function fitAction(frame: Frame, crop?: Crop) {
+export const nativeTrack = 'fps=25,format=yuva420p,' + evenPad + ',setsar=1';
+// Integer-frame loops can skip whole cycles. With other frame rates seek on the original
+// continuous timeline so each independently rendered gap and gesture samples the same frames.
+export function idlePhaseFrame(pageFrame: number, idleMs: number) {
+  return idleMs > 0 && idleMs % 40 === 0 ? pageFrame % (idleMs / 40) : pageFrame;
+}
+export function fitAction(frame: Frame, crop?: Crop, placement?: MotionPlacement) {
+  if (placement) {
+    const { canvas, rect } = placement;
+    const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+    const w = Math.min(rect.x + rect.w, canvas.width) - x;
+    const h = Math.min(rect.y + rect.h, canvas.height) - y;
+    // Crop the visible part of the scaled action before padding it back to the idle canvas.
+    return [
+      'fps=25', 'format=yuva420p',
+      `scale=${rect.w}:${rect.h}:flags=lanczos`,
+      `crop=${w}:${h}:${x - rect.x}:${y - rect.y}`,
+      `pad=${canvas.width}:${canvas.height}:${x}:${y}:color=black@0`,
+      'setsar=1',
+    ].join(',');
+  }
   const size = frame.width + ':' + frame.height;
   const aperture = crop ? `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},` : '';
   return (
@@ -123,6 +143,7 @@ export async function actorTrack(
   frame: Frame,
   clips: {
     file: string;
+    codec?: string;
     startMs: number;
     durationMs: number;
     sourceMs?: number;
@@ -130,10 +151,12 @@ export async function actorTrack(
     /** Only used when preparing a reusable asset with matched idle endpoints. */
     matchIdleEnds?: boolean;
     crop?: Crop;
+    placement?: MotionPlacement;
   }[],
   totalMs: number,
   out: string,
   signal?: AbortSignal,
+  idleCodec?: string,
 ) {
   const dir = mkdtempSync(path.join(tmpdir(), 'mooc-actor-')),
     parts: string[] = [];
@@ -141,18 +164,20 @@ export async function actorTrack(
   async function part(start: number, count: number, clip?: (typeof clips)[number]) {
     if (count <= 0) return;
     const args = ['-y', '-v', 'error'];
+    const idlePhase = idlePhaseFrame(start, idleMs);
+    const idleFilter = nativeTrack + ',trim=start_frame=' + idlePhase + ',setpts=PTS-STARTPTS';
     if (!clip || clip.matchIdleEnds)
-      args.push('-stream_loop', '-1', '-ss', String(((start * 40) % idleMs) / 1000), ...actorInput(idle));
-    let filter = '[0:v]' + nativeTrack + '[out]';
+      args.push('-stream_loop', '-1', ...actorInput(idle, idleCodec));
+    let filter = '[0:v]' + idleFilter + '[out]';
     if (clip) {
-      args.push('-ss', String((clip.inMs ?? 0) / 1000), ...actorInput(clip.file));
+      args.push('-ss', String((clip.inMs ?? 0) / 1000), ...actorInput(clip.file, clip.codec));
       const speed = clip.sourceMs ? Math.min(1, (count * 40) / clip.sourceMs) : 1;
-      const action = `setpts=${speed}*(PTS-STARTPTS),${fitAction(frame, clip.crop)},tpad=stop_mode=clone:stop_duration=1`;
+      const action = `setpts=${speed}*(PTS-STARTPTS),${fitAction(frame, clip.crop, clip.placement)},tpad=stop_mode=clone:stop_duration=1`;
       filter = `[0:v]${action}[out]`;
       if (clip.matchIdleEnds) {
         const frames = Math.max(1, Math.min(6, Math.floor((count - 1) / 2)));
         const weight = `max(0,min(1,min((N-1)/${frames},(${count}-N)/${frames})))`;
-        filter = `[0:v]${nativeTrack}[idle];[1:v]${action}[gesture];[idle][gesture]blend=all_expr='A*(1-(${weight}))+B*(${weight})'[out]`;
+        filter = `[0:v]${idleFilter}[idle];[1:v]${action}[gesture];[idle][gesture]blend=all_expr='A*(1-(${weight}))+B*(${weight})'[out]`;
       }
     }
     const file = path.join(dir, parts.length + '.webm');

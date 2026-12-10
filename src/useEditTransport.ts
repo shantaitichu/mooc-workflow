@@ -123,7 +123,7 @@ export function useEditTransport(
         if (page && preparePage) await preparePage(page.id);
       } catch (e) {
         if (!disposed) {
-          setError('本地换页预览失败 · ' + String(e));
+          setError(e instanceof Error ? e.message : String(e));
           setRange(null);
         }
         return;

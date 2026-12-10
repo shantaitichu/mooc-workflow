@@ -9,6 +9,7 @@ import { LayoutStage } from './LayoutStage';
 import { pageJoin } from '../shared/page-join';
 import { currentArtifact } from '../shared/domain';
 import { api } from './api';
+import { useMotionJoinPreviews } from './useMotionJoinPreviews';
 
 interface Props {
   course: Course;
@@ -44,7 +45,8 @@ export function TimelineWorkspace({
   const [ready, setReady] = useState<Record<string, string>>({});
   const [joinError, setJoinError] = useState('');
   const requests = useRef(new Map<string, Promise<void>>());
-  const prepare = useCallback(
+  const { prepareMotions, previewsFor } = useMotionJoinPreviews(course, pages);
+  const prepareJoin = useCallback(
     (id: string) => {
       const i = course.slides.findIndex((s) => s.id === id);
       const spec = joins[i];
@@ -60,30 +62,41 @@ export function TimelineWorkspace({
         })
         .catch((e) => {
           requests.current.delete(cacheKey);
-          throw e;
+          throw new Error('本地换页预览失败 · ' + (e instanceof Error ? e.message : String(e)));
         });
       requests.current.set(cacheKey, task);
       return task;
     },
     [course, joins],
   );
+  const prepare = useCallback(
+    async (id: string, active?: () => boolean) => {
+      await Promise.all([prepareJoin(id), prepareMotions(id, active)]);
+    },
+    [prepareJoin, prepareMotions],
+  );
   const transport = useEditTransport(course.id, pages, slide.id, selectPage, enabled, prepare);
   const local = Math.max(0, transport.time - page.start);
   useEffect(() => {
     let active = true;
     setJoinError('');
-    async function prefetch() {
-      await prepare(slide.id);
-      if (active && pages[index + 1]) await prepare(pages[index + 1].id);
-    }
-    if (enabled)
-      void prefetch().catch((e) => {
-        if (active) setJoinError(String(e));
-      });
+    const timer = window.setTimeout(async () => {
+      if (!enabled) return;
+      try {
+        await prepare(slide.id, () => active);
+      } catch (error) {
+        if (active) setJoinError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      // A background preload can retry when that page is opened.
+      if (active && pages[index + 1]) void prepare(pages[index + 1].id, () => active).catch(() => {});
+    }, 300);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [enabled, index, pages, prepare, slide.id]);
+  const previews = previewsFor(slide.id);
   // Preload the next page while playing so the decoder is ready at the cut.
   const visiblePages = transport.playing && pages[index + 1] ? [index, index + 1] : [index];
   return (
@@ -136,6 +149,7 @@ export function TimelineWorkspace({
                     playing={active && transport.playing}
                     passive={!active}
                     presenterId={p.videoId}
+                    motionJoins={active ? previews : previewsFor(p.id)}
                     join={join && joinUrl ? { src: joinUrl, startMs: join.startMs } : undefined}
                     caption={captionAt(p.captions, timeMs)}
                     onMove={onMove}
@@ -146,7 +160,21 @@ export function TimelineWorkspace({
           })}
         </div>
       </div>
-      {joinError && <small role="alert">本地换页预览失败 · {joinError}</small>}
+      {joinError ? (
+        <small role="alert">
+          {joinError}{' '}
+          <button
+            onClick={() => {
+              setJoinError('');
+              void prepare(slide.id).catch((error: Error) => setJoinError(error.message));
+            }}
+          >
+            重试预览
+          </button>
+        </small>
+      ) : Object.values(previews).some((media) => media === undefined) ? (
+        <small role="status">正在按当前动作刻度准备本地衔接预览…</small>
+      ) : null}
       <EditTimeline
         course={course}
         pages={pages}

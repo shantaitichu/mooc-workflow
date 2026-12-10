@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { ensureJoinHelper } from './build-page-join.cjs';
+if (process.platform === 'win32') ensureJoinHelper(process.cwd());
 await import('./build.mjs');
 const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1'], {
   stdio: 'inherit',

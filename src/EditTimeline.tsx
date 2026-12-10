@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { allowsActions, moveSentence, pageAt, reorderPage, type TimelinePage } from '../shared/edit-timeline';
 import { readyMotion } from '../shared/domain';
-import { snapMs } from '../shared/motion-track';
+import { lastMotionFrameMs, snapMs } from '../shared/motion-track';
 import { FrameInput } from './MotionTrim';
 import type { Course } from '../shared/types';
 import { api } from './api';
@@ -84,7 +84,7 @@ export function EditTimeline({
       setNotice('此页的画面模式无法叠加动作。');
       return;
     }
-    if (at >= dest.voiceEnd - dest.start) {
+    if (at >= dest.voiceEnd - dest.start || at > lastMotionFrameMs(dest.voiceEnd - dest.start)) {
       setNotice('请把动作放在口播结束前。');
       return;
     }
@@ -295,7 +295,7 @@ export function EditTimeline({
                 return track.map((cue) => {
                   const m = course.speaker.motions.find((m) => m.id === cue.motionId);
                   const at = page.start + cue.startMs;
-                  const invalid = at >= page.voiceEnd,
+                  const invalid = at >= page.voiceEnd || snapMs(cue.startMs) > lastMotionFrameMs(page.voiceEnd - page.start),
                     display = invalid ? Math.max(page.start, page.end - 40) : at;
                   return (
                     <button
@@ -367,7 +367,7 @@ export function EditTimeline({
               label="页内动作时刻（秒）"
               value={selected.startMs}
               min={0}
-              max={Math.max(0, (Math.ceil((p.voiceEnd - p.start) / 40) - 1) * 40)}
+              max={lastMotionFrameMs(p.voiceEnd - p.start)}
               onCommit={(ms) => place(selected.motionId, p.start + ms, p.id, selected.id)}
             />
             <FrameInput

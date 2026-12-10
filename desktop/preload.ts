@@ -3,9 +3,12 @@ import type { DesktopAPI } from '../shared/types';
 const call = (method: string, ...args: unknown[]) => ipcRenderer.invoke(`mooc:${method}`, ...args);
 const api: DesktopAPI = {
   state: () => call('state'),
+  motionPlacement: (course, idle, action) => call('motionPlacement', course, idle, action),
+  motionJoinPreview: (...args) => call('motionJoinPreview', ...args),
   preparePageJoin: (id, slide, next, key) => call('preparePageJoin', id, slide, next, key),
   previewColor: (x, y) => call('previewColor', x, y),
   createCourse: (title) => call('createCourse', title),
+  renameCourse: (id, title) => call('renameCourse', id, title),
   saveCourse: (course) => call('saveCourse', course),
   removeCourse: (id) => call('removeCourse', id),
   history: (id) => call('history', id),
