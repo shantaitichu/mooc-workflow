@@ -3,7 +3,7 @@ import { execFileSync, fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  renameSync, rmSync, writeFileSync,
+  realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ mkdirSync(builds, { recursive: true });
 const manifest = path.join(builds, 'active.json');
 const readActive = () => existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : undefined;
 const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
-const run = (args, env = process.env) => execFileSync(process.execPath, args, { stdio: 'inherit', windowsHide: true, env });
+const run = (cwd, args) => execFileSync(process.execPath, args, { cwd, stdio: 'inherit', windowsHide: true });
 
 function build() {
   const revision = head();
@@ -42,24 +42,36 @@ function build() {
   try {
     const prior = readActive();
     const lockHash = createHash('sha256').update(readFileSync('package-lock.json')).digest('hex');
-    if (!existsSync('node_modules/typescript/bin/tsc') || (prior && prior.lockHash !== lockHash)) {
-      execFileSync('cmd.exe', ['/d', '/c', 'npm ci && npx --no-install install-electron --no'], { stdio: 'inherit', windowsHide: true });
-    }
     // Each running desktop and API keeps its assets until the next release is ready.
     const release = mkdtempSync(path.join(builds, revision.slice(0, 12) + '-'));
-    const env = { ...process.env, MOOC_BUILD_ROOT: release };
+    const modules = path.join(release, 'node_modules');
+    let linked = false;
     try {
-      run(['node_modules/typescript/bin/tsc', '--noEmit']);
-      run(['node_modules/vite/bin/vite.js', 'build', '--outDir', path.join(release, 'dist')]);
-      run(['scripts/build.mjs'], env);
-      run(['scripts/build-server.mjs'], env);
+      const index = path.join(release, 'snapshot.index');
+      const snapshot = { env: { ...process.env, GIT_INDEX_FILE: index }, windowsHide: true };
+      execFileSync('git', ['read-tree', revision], snapshot);
+      execFileSync('git', ['checkout-index', '--all', '--prefix=' + release.replaceAll('\\', '/') + '/'], snapshot);
+      unlinkSync(index);
+      const previousModules = prior && path.join(builds, prior.folder, 'node_modules');
+      const installed = previousModules && existsSync(previousModules) ? previousModules : path.resolve('node_modules');
+      if ((!prior || prior.lockHash === lockHash) && existsSync(path.join(installed, 'electron/dist/electron.exe'))) {
+        symlinkSync(realpathSync(installed), modules, 'junction');
+        linked = true;
+      } else {
+        // Install a changed lockfile away from binaries still in use by open clients.
+        execFileSync('cmd.exe', ['/d', '/c', 'npm ci && npx --no-install install-electron --no'],
+          { cwd: release, stdio: 'inherit', windowsHide: true });
+      }
+      run(release, ['node_modules/typescript/bin/tsc', '--noEmit']);
+      run(release, ['node_modules/vite/bin/vite.js', 'build']);
+      run(release, ['scripts/build.mjs']);
+      run(release, ['scripts/build-server.mjs']);
       ensureJoinHelper(root);
-      const { name, version, main, type } = JSON.parse(readFileSync('package.json', 'utf8'));
-      writeFileSync(path.join(release, 'package.json'), JSON.stringify({ name, version, main, type }));
       if (head() !== revision) throw new Error('构建期间 Git 版本发生变化，请重试。');
       writeFileSync(manifest + '.new', JSON.stringify({ revision, lockHash, folder: path.basename(release) }));
       renameSync(manifest + '.new', manifest);
     } catch (error) {
+      if (linked) unlinkSync(modules);
       rmSync(release, { recursive: true, force: true });
       throw error;
     }
@@ -124,7 +136,8 @@ async function open() {
   for (const key of ['FFMPEG_PATH', 'FFPROBE_PATH', 'SOFFICE_PATH']) if (config[key]) env[key] = config[key];
   env.MOOC_DATA_DIR = process.env.MOOC_DATA_DIR || config.MOOC_DATA_DIR || path.resolve('.data/desktop');
   mkdirSync(env.MOOC_DATA_DIR, { recursive: true });
-  const app = spawn(path.resolve('node_modules/electron/dist/electron.exe'), [path.join(builds, active.folder)], {
+  const release = path.join(builds, active.folder);
+  const app = spawn(path.join(release, 'node_modules/electron/dist/electron.exe'), [release], {
     env, detached: true, stdio: 'ignore',
   });
   await once(app, 'spawn');
