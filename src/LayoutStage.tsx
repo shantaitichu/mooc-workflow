@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { resolveTrack } from '../shared/motion-track';
 import type { Course, Slide, CompositionSettings } from '../shared/types';
-import { compositionFor, readyMotion } from '../shared/domain';
+import { compositionFor, heyGemSource, readyMotion } from '../shared/domain';
 import { canvasTitleColor, geometry, maxDeckScale, minDeckScale } from '../shared/layout';
 import { api } from './api';
 import { SyncedVideo } from './SyncedVideo';
@@ -228,7 +228,11 @@ export function LayoutStage({
     (slide.backgroundStartMs +
       (slide.shortBackground === 'loop' ? timeMs % bgDuration : Math.min(timeMs, bgDuration - 40))) /
     1000;
-  const idle = course.assets.find((a) => a.id === course.speaker.idleAssetId && a.info.transparent);
+  const heyGemReference = slide.videoModel === 'heygem-local' ? heyGemSource(course) : undefined;
+  const idle = slide.videoModel === 'heygem-local'
+    ? heyGemReference?.kind === 'video' ? heyGemReference : undefined
+    : course.assets.find((a) => a.id === course.speaker.idleAssetId && a.info.transparent);
+  const portraitId = slide.videoModel === 'heygem-local' ? heyGemReference?.id : course.speaker.imageAssetId;
   const idleDimensions = useIdleDimensions(idle && !usesPhoto ? url(idle.id) : undefined, idle?.info);
   const legacy =
     !slide.motionTrack?.length &&
@@ -399,8 +403,8 @@ export function LayoutStage({
               presenter(presenterId, presenterTime / 1000, !usesPhoto)
             ) : !usesPhoto && idle ? (
               presenter(idle.id, (presenterTime % (idle.info.durationMs || 40)) / 1000, false)
-            ) : course.speaker.imageAssetId ? (
-              image(course.speaker.imageAssetId, person)
+            ) : portraitId ? (
+              image(portraitId, person)
             ) : (
               <g>
                 <rect x={person.x} y={person.y} width={person.w} height={person.h} fill="#42616b" rx="15" />

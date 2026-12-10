@@ -8,6 +8,18 @@ Windows 数字人课程制作客户端。以 PPT 页面组织讲稿、配音、�
 
 已有本地试用包时，可以直接打开 `win-unpacked` 文件夹中的「慕课工坊.exe」。从源码使用一键启动脚本时，请先按下文安装依赖和媒体工具，然后运行 `npm run package:dir` 和 `npm run build:server`。
 
+### 在服务器使用 IndexTTS 2 和 HeyGem
+
+在服务器桌面双击 `启动服务器本地模型.cmd`。在“设置与连接”登录本机后台，连接地址为 `http://127.0.0.1:8787`，初始管理员邮箱和密码在项目根目录的 `.env`。在讲师档案中导入本人或获授权的清晰参考录音，选择 IndexTTS 2 并创建音色。再导入正面讲师视频或照片。在课程页面将数字人生成路线选为“服务器本地 · IndexTTS 2 配音 + HeyGem 口型”，即可生成配音或整页样片，也可将路线应用到全课。普通照片和视频在成片中保留原背景。照片会先在本地转换为驱动视频。
+
+在服务器的 `.env` 设置 `MOOC_MODEL_PLUGIN=local-presenter`，填写 `INDEXTTS_DIR`、`INDEXTTS_PYTHON`、`HEYGEM_DIR` 和 `HEYGEM_PYTHON` 的绝对路径，并在 `ENABLED_VERIFIED_MODELS` 加入 `index-tts2,heygem-local`。插件使用服务器的磁盘和 GPU，模型任务计费为 0。配音任务复用已加载的权重，切换至 HeyGem 前释放显存。本机只用在线服务时，`MOOC_MODEL_PLUGIN` 留空。
+
+### 从 GitHub 更新 Windows 模型服务器
+
+在服务器项目目录一次性运行 `git config --local core.hooksPath deploy/windows/hooks` 和 `git config --local pull.ff only`，然后双击 `启动服务器本地模型.cmd`。此入口使用 Node.js 24+ 和项目的 Electron 依赖，优先采用 `.data/runtime` 中的 Node。首次部署需要按下文安装 npm 依赖、Electron 和换页组件。
+
+以后在该目录运行 `git pull --ff-only`。拉到新提交后，Git 钩子会在 `.data/workstation` 构建新版。构建通过后，运行中的后台会等当前生成任务结束再换版；重新打开客户端即可使用新版界面。构建失败时继续使用上一次成功的构建，修复依赖后可运行 `node scripts/workstation.mjs build` 重试。后台日志保存在 `.data/workstation/backend.log`，`/health` 的 `commit` 字段可与 `git rev-parse HEAD` 核对。服务器的 `.env`、课程、音色和模型权重均独立于 Git 跟踪的源码。
+
 ### 在本机试做一页 AI 配音和口型样片
 
 双击 [启动客户端和本地后台.bat](启动客户端和本地后台.bat)。这个入口使用已打包的客户端和本机 Node.js 24+，需要保留项目的 `node_modules` 和 `dist-server`。首次运行会在项目根目录生成 `.env` 和随机管理员密码。后台只监听本机，生成期间保持命令窗口打开。按 Ctrl+C 可停止后台。

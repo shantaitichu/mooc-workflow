@@ -22,6 +22,7 @@ export interface ProviderResult {
   pendingId?: string;
 }
 export interface Provider {
+  canRetryInterrupted?(model: string): boolean;
   submit(input: GenerationInput, userId: string, requestId: string): Promise<ProviderResult>;
   poll(input: GenerationInput, providerId: string): Promise<ProviderResult>;
 }
@@ -300,7 +301,7 @@ export class CloudProviders implements Provider {
         },
       });
       if (!result.output?.voice_id) throw new UncertainSubmission('复刻响应缺少音色 ID，需服务端核查');
-      return { voiceId: result.output.voice_id };
+      return { pendingId: result.output.voice_id };
     }
     if (input.kind === 'speech') {
       const response = await jsonCall(`${this.ttsBase()}/SpeechSynthesizer`, this.env.DASHSCOPE_API_KEY!, {

@@ -165,9 +165,11 @@ export class CloudClient {
     while (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(job.status)) {
       if (signal.aborted) {
         if (signal.reason !== 'shutdown') await this.request(`/jobs/${job.id}/cancel`, {});
-        throw new Error('已停止后续生成；已受理的云任务可能继续完成。');
+        throw new Error('已停止后续生成。服务器上已受理的任务可能继续完成。');
       }
-      onStatus(job.status === 'queued' ? '云端排队中' : '云端正在生成，可在下次打开时恢复结果');
+      const provider = input.model === 'index-tts2' ? '本地 IndexTTS 2'
+        : input.model === 'heygem-local' ? '本地 HeyGem' : '云端';
+      onStatus(job.status === 'queued' ? provider + '排队中' : provider + '正在生成，可在下次打开时恢复结果');
       await new Promise((r) => setTimeout(r, 1800));
       job = await this.request<CloudJob>(`/jobs/${job.id}`);
     }

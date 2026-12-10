@@ -1,7 +1,9 @@
 export type Layout = 'split' | 'pip' | 'slides' | 'presenter';
 export type Stage = 'audio' | 'video' | 'composition';
-export type SpeechModel = 'cosyvoice-v3.5-flash' | 'cosyvoice-v3.5-plus';
-export type VideoModel = 'mediakit-lipsync' | 'omnihuman-1.5';
+export const speechModels = ['cosyvoice-v3.5-flash', 'cosyvoice-v3.5-plus', 'index-tts2'] as const;
+export const videoModels = ['mediakit-lipsync', 'omnihuman-1.5', 'heygem-local'] as const;
+export type SpeechModel = (typeof speechModels)[number];
+export type VideoModel = (typeof videoModels)[number];
 export type JobKind = 'speech' | 'lipsync' | 'motion' | 'avatar' | 'clone' | 'cutout' | 'matte';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 export type AssetKind = 'slide' | 'image' | 'video' | 'audio' | 'document';

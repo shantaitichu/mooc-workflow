@@ -125,6 +125,7 @@ export function updateNarration(slide: Slide, text: string, caption = slide.subt
 export const speechFor = (course: Course, slide: Slide): SpeechSettings => ({
   ...course.speech,
   ...slide.speechOverride,
+  model: slide.videoModel === 'heygem-local' ? 'index-tts2' : slide.speechOverride?.model ?? course.speech.model,
 });
 export function compositionFor(course: Course, slide: Slide): CompositionSettings {
   const preset = course.layoutPresets?.find((p) => p.id === slide.layoutPresetId)?.settings;
@@ -151,6 +152,16 @@ export const segmentsFor = (slide: Slide): Segment[] =>
     : slide.segments;
 const assetHash = (course: Course, assetId?: string) =>
   course.assets.find((a) => a.id === assetId)?.sha256 ?? assetId;
+export function heyGemSource(course: Course) {
+  for (const id of [course.speaker.idleAssetId, course.speaker.videoAssetId]) {
+    const asset = course.assets.find((a) => a.id === id && a.kind === 'video');
+    if (asset?.info.durationMs) return asset;
+  }
+  for (const id of [course.speaker.originalPortraitId, course.speaker.imageAssetId]) {
+    const asset = course.assets.find((a) => a.id === id && a.kind === 'image');
+    if (asset) return asset;
+  }
+}
 export function segmentFingerprint(
   course: Course,
   slide: Slide,
@@ -190,7 +201,7 @@ export function segmentFingerprint(
     take: slide.videoTake ?? 0,
     model: slide.videoModel ?? 'mediakit-lipsync',
     source: assetHash(course, motion?.assetId ?? course.speaker.videoAssetId),
-    image: assetHash(course, course.speaker.imageAssetId),
+    image: slide.videoModel === 'heygem-local' ? undefined : assetHash(course, course.speaker.imageAssetId),
     loop: motion?.loopable ?? false,
   });
 }
@@ -203,7 +214,7 @@ export function slideFingerprint(course: Course, slide: Slide, stage: Stage = 'c
       motionTrackJoin: alignLocalMotions && slide.motionTrack?.length ? 1 : undefined,
       localMotionPlacement: alignLocalMotions && motion?.origin === 'local' ? 1 : undefined,
       pageVideo: slide.motionTrack?.length || slide.motionId ? 5 : 4,
-      idle: assetHash(course, course.speaker.idleAssetId),
+      idle: assetHash(course, slide.videoModel === 'heygem-local' ? heyGemSource(course)?.id : course.speaker.idleAssetId),
       track: slide.motionTrack?.length
         ? [...slide.motionTrack]
             .sort((a, b) => a.startMs - b.startMs)
@@ -378,10 +389,13 @@ export function matteCost(durationMs: number, frame?: { width?: number; height?:
 export function priceMicros(input: GenerationInput): number {
   if (input.kind === 'cutout') return portraitPriceMicros;
   if (input.kind === 'clone') return 0;
-  if (input.kind === 'speech')
+  if (input.kind === 'speech') {
+    if (input.model === 'index-tts2') return 0;
     return Array.from(input.text ?? '').length * (input.model.includes('plus') ? 150 : 80);
+  }
   const duration = input.durationMs ?? 0;
   if (duration <= 0 || !Number.isFinite(duration)) throw new Error('缺少有效的媒体时长');
+  if (input.kind === 'lipsync' && input.model === 'heygem-local') return 0;
   if (input.kind === 'matte') return matteCost(duration, input.videoFrame);
   return input.kind === 'lipsync'
     ? Math.ceil((duration * 1_000_000) / 60_000)

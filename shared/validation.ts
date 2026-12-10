@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { speechModels, videoModels } from './types';
 import { minDeckScale, maxDeckScale } from './layout';
 const speech = z.object({
-  model: z.enum(['cosyvoice-v3.5-flash', 'cosyvoice-v3.5-plus']),
+  model: z.enum(speechModels),
   speed: z.number().min(0.5).max(2),
   sentencePauseMs: z.number().int().min(0).max(10000),
   paragraphPauseMs: z.number().int().min(0).max(10000),
@@ -70,7 +71,7 @@ export const courseSchema = z.object({
         motionId: z.uuid().optional(),
         motionTrack: motionTrackSchema.optional(),
         videoTake: z.number().int().nonnegative().optional(),
-        videoModel: z.enum(['mediakit-lipsync', 'omnihuman-1.5']).optional(),
+        videoModel: z.enum(videoModels).optional(),
         recordedAudioId: z.uuid().optional(),
         backgroundAssetId: z.uuid().optional(),
         backgroundStartMs: z.number().int().nonnegative(),

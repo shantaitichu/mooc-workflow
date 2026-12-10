@@ -3,7 +3,7 @@ import { Database } from './database';
 import { bootstrap } from './auth';
 import { Billing } from './billing';
 import { ObjectStore } from './objects';
-import { CloudProviders } from './providers';
+import { loadBackend } from './model-backend';
 import { Worker } from './worker';
 import { createApp } from './app';
 try {
@@ -31,8 +31,9 @@ const objects = new ObjectStore(
   env.PUBLIC_BASE_URL ?? 'http://127.0.0.1:8787',
   env.SESSION_SECRET,
 );
-const worker = new Worker(db, new Billing(db), objects, new CloudProviders(objects));
-const app = createApp(db, objects);
+const backend = await loadBackend(objects, env);
+const worker = new Worker(db, new Billing(db), objects, backend);
+const app = createApp(db, objects, env, backend);
 await app.listen({ port: Number(env.PORT ?? 8787), host: env.HOST ?? '127.0.0.1' });
 await worker.recover();
 worker.start();
@@ -41,11 +42,16 @@ const cleanup = setInterval(() => {
 }, 3600000);
 process.stdout.write(`慕课云端服务已启动，监听 ${env.HOST ?? '127.0.0.1'}:${env.PORT ?? 8787}\n`);
 async function stop() {
-  worker.stop();
+  await worker.drain();
   clearInterval(cleanup);
+  await backend.plugin?.shutdown?.();
   await app.close();
   await db.close();
+  if (process.connected) process.disconnect();
 }
+process.once('message', message => {
+  if (message === 'reload-workstation') void stop();
+});
 process.on('SIGINT', () => {
   void stop();
 });

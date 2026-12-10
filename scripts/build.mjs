@@ -1,7 +1,9 @@
 import { build } from 'esbuild';
+import path from 'node:path';
+const out = path.join(process.env.MOOC_BUILD_ROOT ?? '.', 'dist-desktop');
 await build({
   entryPoints: ['desktop/main.ts'],
-  outfile: 'dist-desktop/main.cjs',
+  outfile: path.join(out, 'main.cjs'),
   platform: 'node',
   format: 'cjs',
   bundle: true,
@@ -10,7 +12,7 @@ await build({
 });
 await build({
   entryPoints: ['desktop/preload.ts'],
-  outfile: 'dist-desktop/preload.cjs',
+  outfile: path.join(out, 'preload.cjs'),
   platform: 'node',
   format: 'cjs',
   bundle: true,

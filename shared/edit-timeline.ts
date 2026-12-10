@@ -137,7 +137,7 @@ export function allowsActions(course: Course, slide: Slide) {
     compositionFor(course, slide).layout !== 'slides' &&
     !slide.keepBackgroundAudio &&
     !slide.motionId &&
-    (slide.videoModel ?? 'mediakit-lipsync') === 'mediakit-lipsync'
+    slide.videoModel !== 'omnihuman-1.5'
   );
 }
 // Splice at a cut between clips. Keep IDs and takes so that audio already generated for this page is reusable.

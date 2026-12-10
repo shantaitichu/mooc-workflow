@@ -37,20 +37,23 @@ export async function prepareMotionJoin(
   asset: Asset,
   clip: MotionWindow,
   ffmpeg: string,
+  idleFile = store.assetPath(courseId, idle.id),
 ): Promise<Prepared> {
-  const idleFile = store.assetPath(courseId, idle.id);
   const motionFile = store.assetPath(courseId, asset.id);
   const info = (item: Asset, file: string) =>
     item.info.width && item.info.height && item.info.durationMs && item.info.videoCodec
       ? item.info
       : probe(file, store.settings().ffprobePath);
-  const [ idleInfo, motionInfo ] = await Promise.all([info(idle, idleFile), info(asset, motionFile)]);
+  const [ idleInfo, motionInfo ] = await Promise.all([
+    idle.kind === 'image' ? probe(idleFile, store.settings().ffprobePath) : info(idle, idleFile),
+    info(asset, motionFile),
+  ]);
   const canvas = sourceFrame(idleInfo);
   const start = Math.round(clip.startMs / 40);
   const frames = Math.round((clip.startMs + clip.durationMs) / 40) - start;
   if (!idleInfo.durationMs || !Number.isInteger(frames) || frames < 1 || start < 0)
     throw new Error('动作的有效时间或待机时长无效。');
-  const placement = motion.origin === 'local'
+  const placement = motion.origin === 'local' && idle.kind === 'video'
     ? await getMotionPlacement(store, courseId, idle, asset, ffmpeg)
     : undefined;
   const crop = placement ? undefined : driverAperture(canvas, sourceFrame(motionInfo));

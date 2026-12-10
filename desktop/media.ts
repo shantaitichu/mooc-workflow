@@ -390,17 +390,14 @@ export class MediaEngine {
   pageSources(course: Course, slide: Slide) {
     const artifact = currentArtifact(course, slide, 'composition')!;
     const dir = path.join(this.store.courseRoot(course.id), 'renders', artifact.fingerprint);
-    const audio = path.join(dir, 'page.wav'),
-      cachedPresenter = path.join(dir, 'presenter.webm');
+    const audio = path.join(dir, 'page.wav');
+    const cachedPresenter = ['presenter.webm', 'presenter.mp4']
+      .map((name) => path.join(dir, name)).find((file) => existsSync(file));
     const cueFile = path.join(dir, 'cues.json');
     const video = currentArtifact(course, slide, 'video');
     return {
       audio: existsSync(audio) ? audio : this.store.assetPath(course.id, artifact.assetId),
-      presenter: video
-        ? this.store.assetPath(course.id, video.assetId)
-        : existsSync(cachedPresenter)
-          ? cachedPresenter
-          : undefined,
+      presenter: video ? this.store.assetPath(course.id, video.assetId) : cachedPresenter,
       cues: existsSync(cueFile)
         ? (JSON.parse(readFileSync(cueFile, 'utf8')) as Cue[])
         : editTimeline({ ...course, slides: [slide] })[0].captions,

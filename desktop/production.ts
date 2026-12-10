@@ -12,6 +12,8 @@ import {
   hasMatte,
   matteInput,
   normalizeActor,
+  photoDriver,
+  restoreDriverAlpha,
   sourceFrame,
 } from './actor-video';
 import { batchCourse, makeBatch, repairSlide } from '../shared/production-batches';
@@ -33,6 +35,7 @@ import type {
   Stage,
   Artifact,
   Asset,
+  MediaInfo,
   MotionPreset,
   MotionAsset,
   MotionCut,
@@ -40,6 +43,7 @@ import type {
 } from '../shared/types';
 import {
   fingerprint,
+  heyGemSource,
   voicePreviewFile,
   currentArtifact,
   segmentFingerprint,
@@ -111,9 +115,9 @@ export class Production {
       if (
         mode !== 'audio' && compositionFor(snapshot, s).layout !== 'slides' &&
         !s.keepBackgroundAudio &&
-        (s.videoModel ?? 'mediakit-lipsync') === 'mediakit-lipsync'
+        s.videoModel !== 'omnihuman-1.5'
       ) {
-        this.idle(snapshot);
+        this.idle(snapshot, s.videoModel === 'heygem-local');
         const motions = s.motionTrack?.length ? s.motionTrack.map(t => t.motionId) : [s.motionId].filter(Boolean);
         for (const id of motions) {
           const m = snapshot.speaker.motions.find((m) => m.id === id);
@@ -238,10 +242,12 @@ export class Production {
     model: string,
     segment?: Segment,
     jobId?: string,
+    info?: MediaInfo,
   ) {
     const asset = this.store.addAsset(snapshot.id, file, stage === 'audio' ? 'audio' : 'video', {
-      durationMs,
       warnings: [],
+      ...info,
+      durationMs,
     });
     const artifact: Artifact = {
       batchId: this.batchIds.get(snapshot),
@@ -344,6 +350,8 @@ export class Production {
           );
         } else {
           const settings = speechFor(course, slide);
+          if (slide.videoModel === 'heygem-local' && settings.model !== 'index-tts2')
+            throw new Error('服务器本地路线需要 IndexTTS2 配音或已导入的录音。');
           const voiceId = course.speaker.voiceIds[settings.model];
           if (!voiceId) throw new Error('请先在讲师档案中为当前模型复刻音色，或导入真人录音。');
           const lineBreaks = segment.text.match(/\n+$/)?.[0].length ?? 0;
@@ -403,26 +411,39 @@ export class Production {
       let video = currentArtifact(course, slide, 'video');
       if (!video) {
         const model = slide.videoModel ?? 'mediakit-lipsync';
-        if (cursor > (model === 'mediakit-lipsync' ? maxPresenterVideoMs : 30000))
+        const lipSync = model !== 'omnihuman-1.5';
+        if (cursor > (lipSync ? maxPresenterVideoMs : 30000))
           throw new Error('本页配音超过所选人物模型的单次时长上限，请拆成两页或缩短讲稿。');
         const motion = slide.motionTrack?.length ? undefined : course.speaker.motions.find((m) => m.id === slide.motionId);
         let videoAssetId: string | undefined;
         let driverFrame: ReturnType<typeof sourceFrame> | undefined;
-        if (model === 'mediakit-lipsync') {
-          const idle = this.idle(course);
+        let alphaSource: Parameters<typeof restoreDriverAlpha>[2] | undefined;
+        if (lipSync) {
+          const idle = this.idle(course, model === 'heygem-local');
           driverFrame = await this.frame(course.id, idle);
+          const ffmpeg = await this.media.ffmpeg();
+          let idlePath = this.store.assetPath(course.id, idle.id);
+          let idleDuration = idle.info.durationMs ?? 0, idleCodec = idle.info.videoCodec;
+          let transparent = idle.info.transparent;
+          if (idle.kind === 'image') {
+            const still = await photoDriver(ffmpeg, idlePath, driverFrame, path.join(dir, 'portrait-driver.webm'), signal);
+            driverFrame = still.frame;
+            idlePath = still.file;
+            idleDuration = still.durationMs;
+            idleCodec = 'vp9';
+            transparent = still.transparent;
+          }
           if (motion && (!readyMotion(course, motion) || !motion.reviewed))
             throw new Error('请重新生成并验收衔接动作。');
           const track = resolveTrack(course, slide, cursor);
           if (track.some((t) => !readyMotion(course, t.motion)))
             throw new Error('本页有未经待机衔接处理的旧动作。');
-          const ffmpeg = await this.media.ffmpeg();
           const clips: Parameters<typeof actorTrack>[4] = [];
           for (const [index, entry] of track.entries()) {
             signal.throwIfAborted();
             progress('准备动作衔接 ' + (index + 1) + '/' + track.length + ' · ' + entry.motion.name);
             const joined = await waitForSharedMotion(
-              prepareMotionJoin(this.store, course.id, idle, entry.motion, entry.asset, motionJoinTiming(entry), ffmpeg),
+              prepareMotionJoin(this.store, course.id, idle, entry.motion, entry.asset, motionJoinTiming(entry), ffmpeg, idlePath),
               signal,
             );
             signal.throwIfAborted();
@@ -432,7 +453,7 @@ export class Production {
           if (motion) {
             const asset = course.assets.find((a) => a.id === motion.assetId)!;
             const len = asset.info.durationMs!;
-            const position = motion.origin === 'local'
+            const position = motion.origin === 'local' && idle.kind === 'video'
               ? { placement: await getMotionPlacement(this.store, course.id, idle, asset, ffmpeg) }
               : { crop: driverAperture(driverFrame, await this.frame(course.id, asset)) };
             for (let at = 0; at < cursor; at += len) {
@@ -450,29 +471,30 @@ export class Production {
           }
           const driver = path.join(dir, 'performer.webm'),
             upload = path.join(dir, 'performer-input.mp4');
-          const idlePath = this.store.assetPath(course.id, idle.id);
           if (clips.length) {
             await actorTrack(
               ffmpeg,
               idlePath,
-              idle.info.durationMs!,
+              idleDuration,
               driverFrame,
               clips,
               cursor,
               driver,
               signal,
-              idle.info.videoCodec,
+              idleCodec,
             );
             await matteInput(ffmpeg, driver, upload, undefined, undefined, signal);
+            alphaSource = { file: driver, codec: 'vp9', loop: false, sampleMs: clips[0].startMs + clips[0].durationMs / 2 };
           } else {
-            await matteInput(ffmpeg, idlePath, upload, idle.info.videoCodec, cursor, signal);
+            await matteInput(ffmpeg, idlePath, upload, idleCodec, cursor, signal);
+            if (transparent) alphaSource = { file: idlePath, codec: idleCodec, loop: true };
           }
           videoAssetId = await this.cloud.upload(upload, '人物视频');
         } else if (!course.speaker.imageAssetId) throw new Error('图片驱动需要讲师照片');
         const audioId = await this.cloud.upload(voiceTrack, '口播音频');
         const job = await this.cloud.generate(
           {
-            kind: model === 'mediakit-lipsync' ? 'lipsync' : 'avatar',
+            kind: lipSync ? 'lipsync' : 'avatar',
             model,
             audioAssetId: audioId,
             videoAssetId,
@@ -499,21 +521,38 @@ export class Production {
           );
         if (Math.abs((info.durationMs ?? 0) - cursor) > 200)
           throw new Error('人物视频与音频时长差超过 200ms，请核查上游产物');
-        progress('为最终口型视频移除背景');
-        const actor = await this.matte(course.id, output, job.id, remaining, signal);
+        let actorFile = output;
+        let actorInfo = info;
+        if (model === 'heygem-local') {
+          if (alphaSource) {
+            progress('从参考视频恢复人物透明通道');
+            actorFile = path.join(dir, 'heygem-actor.webm');
+            await restoreDriverAlpha(await this.media.ffmpeg(), output, alphaSource, cursor, actorFile, signal);
+            actorInfo = { ...await probe(actorFile, this.store.settings().ffprobePath), transparent: true };
+            if (Math.abs((actorInfo.durationMs ?? 0) - cursor) > 80)
+              throw new Error('恢复透明通道后的 HeyGem 视频与口播时长不匹配。');
+          }
+        } else {
+          progress('为最终口型视频移除背景');
+          const actor = await this.matte(course.id, output, job.id, remaining, signal);
+          actorFile = this.store.assetPath(course.id, actor.id);
+          actorInfo = actor.info;
+        }
         video = this.addArtifact(
           course,
           slide,
           'video',
-          this.store.assetPath(course.id, actor.id),
-          actor.info.durationMs!,
+          actorFile,
+          actorInfo.durationMs!,
           model,
           undefined,
           job.id,
+          actorInfo,
         );
       }
-      presenter = path.join(dir, 'presenter.webm');
-      copyFileSync(this.store.assetPath(course.id, video.assetId), presenter);
+      const source = this.store.assetPath(course.id, video.assetId);
+      presenter = path.join(dir, 'presenter' + path.extname(source));
+      copyFileSync(source, presenter);
     }
     const finalCues = pageCaptionCues(slide.subtitleText, captionParts);
     writeFileSync(path.join(dir, 'cues.json'), JSON.stringify(finalCues));
@@ -611,7 +650,12 @@ export class Production {
     });
     this.change();
   }
-  private idle(course: Course) {
+  private idle(course: Course, localVideo = false) {
+    if (localVideo) {
+      const reference = heyGemSource(course);
+      if (reference) return reference;
+      throw new Error('请在讲师档案导入清晰正面照片、待机视频或人物动作视频，再生成 HeyGem 人物。');
+    }
     const asset = course.assets.find((a) => a.id === course.speaker.idleAssetId);
     if (!asset?.info.transparent || !asset.info.durationMs)
       throw new Error('请在讲师档案导入透明背景的动态待机视频，或为当前待机视频移除背景。');

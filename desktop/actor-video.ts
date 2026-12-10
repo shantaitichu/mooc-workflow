@@ -72,10 +72,11 @@ export function fitAction(frame: Frame, crop?: Crop, placement?: MotionPlacement
 }
 const uploadEncode = ['-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '12', '-preset', 'veryfast'];
 // Check actual alpha values, not just container metadata. Missing alpha must never turn into a black rectangle.
-export async function hasMatte(ffmpeg: string, file: string, duration: number, codec?: string) {
+export async function hasMatte(ffmpeg: string, file: string, duration: number, codec?: string, sampleMs?: number) {
   if (!duration) return false;
   // A fade or a presenter entering late can leave an individual frame uniformly transparent.
   const times = [0.5, 0.25, 0.75, 0, 0.9].map((f) => Math.floor(Math.max(0, duration - 40) * f) / 1000);
+  if (sampleMs !== undefined) times.unshift(Math.max(0, Math.min(duration - 40, sampleMs)) / 1000);
   for (const at of new Set(times)) {
     try {
       const stats = await run(ffmpeg, [
@@ -111,6 +112,20 @@ export async function normalizeActor(ffmpeg: string, file: string, out: string, 
     { timeoutMs: 900000 },
   );
 }
+// Build a short, seamless 25 fps source for HeyGem's video input from the original portrait.
+export async function photoDriver(ffmpeg: string, image: string, size: Frame, file: string, signal: AbortSignal) {
+  const scale = Math.min(1, 1280 / Math.max(size.width, size.height));
+  const even = (value: number) => Math.max(2, Math.round(value * scale / 2) * 2);
+  const frame = { width: even(size.width), height: even(size.height) };
+  await run(ffmpeg, [
+    '-y', '-v', 'error', '-i', image, '-vf',
+    `scale=${frame.width}:${frame.height}:flags=lanczos,format=yuva420p,setsar=1,` +
+      'trim=end_frame=1,setpts=PTS-STARTPTS,fps=25,tpad=stop_mode=clone:stop_duration=0.4',
+    '-frames:v', '10', ...alphaEncode, file,
+  ], { signal });
+  return { file, frame, durationMs: 400, transparent: await hasMatte(ffmpeg, file, 400, 'vp9') };
+}
+
 export async function matteInput(
   ffmpeg: string,
   file: string,
@@ -136,6 +151,29 @@ export async function matteInput(
     { timeoutMs: 900000, signal },
   );
 }
+// HeyGem edits the face on the prepared driver. Reapply that driver's exact alpha frames locally.
+export async function restoreDriverAlpha(
+  ffmpeg: string,
+  video: string,
+  mask: { file: string; codec?: string; loop: boolean; sampleMs?: number },
+  durationMs: number,
+  output: string,
+  signal: AbortSignal,
+) {
+  const filter = [
+    '[0:v]fps=25,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=0.2[color]',
+    '[1:v]' + nativeTrack + ',alphaextract,setpts=PTS-STARTPTS[mask]',
+    '[color][mask]alphamerge=shortest=1,format=gbrap,unpremultiply=inplace=1,format=yuva420p[out]',
+  ].join(';');
+  await run(ffmpeg, [
+    '-y', '-v', 'error', '-i', video, ...(mask.loop ? ['-stream_loop', '-1'] : []),
+    ...actorInput(mask.file, mask.codec), '-filter_complex', filter, '-map', '[out]',
+    '-frames:v', String(Math.max(1, Math.round(durationMs / 40))), ...alphaEncode, output,
+  ], { timeoutMs: 900000, signal });
+  if (!await hasMatte(ffmpeg, output, durationMs, 'vp9', mask.sampleMs))
+    throw new Error('HeyGem 成片未保留参考人物的透明通道，请核查参考视频。');
+}
+
 export async function actorTrack(
   ffmpeg: string,
   idle: string,

@@ -10,7 +10,7 @@ import { Database } from './database';
 import { authenticate, hashPassword, verifyPassword, tokenHash } from './auth';
 import { Billing, serializeJob } from './billing';
 import { ObjectStore } from './objects';
-import { modelCatalog, CloudProviders } from './providers';
+import { ModelBackend } from './model-backend';
 import { probe } from '../desktop/media';
 import type { Account, GenerationInput } from '../shared/types';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
@@ -18,15 +18,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 const inputSchema = z
   .object({
     kind: z.enum(['speech', 'lipsync', 'motion', 'avatar', 'clone', 'cutout', 'matte']),
-    model: z.enum([
-      'cosyvoice-v3.5-flash',
-      'cosyvoice-v3.5-plus',
-      'mediakit-lipsync',
-      'mediakit-remove-image-background',
-      'mediakit-matte-portrait-video',
-      'dreamactor-2.0',
-      'omnihuman-1.5',
-    ]),
+    model: z.string().min(1).max(100),
     text: z.string().max(5000).optional(),
     ssml: z.string().max(20000).optional(),
     voiceId: z.string().max(200).optional(),
@@ -41,7 +33,7 @@ const inputSchema = z
   })
   .strict();
 
-export function createApp(db: Database, objects: ObjectStore, env: NodeJS.ProcessEnv = process.env) {
+export function createApp(db: Database, objects: ObjectStore, env: NodeJS.ProcessEnv = process.env, backend = new ModelBackend(objects, env)) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, requestTimeout: 120000 });
   const billing = new Billing(db);
   const limits = new Map<string, { count: number; reset: number }>();
@@ -58,7 +50,9 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     { parseAs: 'buffer', bodyLimit: 256 * 1024 ** 2 },
     (_req, body, done) => done(null, body),
   );
-  app.get('/health', async () => ({ ok: true, service: 'mooc-studio', revision: 9, version: '0.1.0' }));
+  app.get('/health', async () => ({
+    ok: true, service: 'mooc-studio', revision: 11, version: '0.1.0', commit: env.MOOC_WORKSTATION_REVISION,
+  }));
   app.post('/auth/login', async (request) => {
     const key = request.ip;
     const item = limits.get(key);
@@ -110,7 +104,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     );
     if (jobs.some((j) => JSON.parse(j.input).voiceId === id))
       throw new Error('仍有任务使用此音色，请等待任务完成或先核查状态');
-    await new CloudProviders(objects, env).deleteVoice(voice.provider_id);
+    await backend.deleteVoice(voice.model, voice.provider_id);
     await db.exec('DELETE FROM voices WHERE id=$1 AND user_id=$2', [id, user.id]);
     return { ok: true };
   });
@@ -148,7 +142,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
         createdAt: l.created_at,
         description: l.description,
       })),
-      models: modelCatalog(env),
+      models: backend.models,
     };
   });
   app.post('/admin/users', async (request) => {
@@ -236,12 +230,13 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     const user = await account(request);
     const { input: raw } = z.object({ input: inputSchema }).parse(request.body);
     const input: GenerationInput = raw;
-    const model = modelCatalog(env).find((m) => m.id === input.model);
+    const model = backend.models.find((m) => m.id === input.model);
     if (
       !model?.available ||
       (model.kind !== input.kind && !(input.kind === 'clone' && model.kind === 'speech'))
     )
       throw new Error(model?.reason ?? '模型与任务不匹配');
+    backend.validate(input);
     const media: Record<string, any> = {};
     for (const field of ['audioAssetId', 'videoAssetId', 'imageAssetId'] as const)
       if (input[field]) media[field] = await objects.owned(user.id, input[field]!);

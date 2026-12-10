@@ -29,7 +29,7 @@ async function start() {
       signal: AbortSignal.timeout(2000),
     });
     const info = response.ok && (await response.json());
-    if (info?.service === 'mooc-studio' && info.revision !== 9) throw new Error('旧版后台仍在运行，请关闭原后台窗口后重新双击启动脚本。');
+    if (info?.service === 'mooc-studio' && info.revision !== 11) throw new Error('旧版后台仍在运行，请关闭原后台窗口后重新双击启动脚本。');
     if (info?.service !== 'mooc-studio' || info.ok !== true)
       throw new Error('other service');
     running = true;

@@ -375,12 +375,16 @@ async function main() {
     cloneVoice: (id: unknown) => production.cloneVoice(z.uuid().parse(id)),
     deleteVoices: async (id: unknown) => {
       const c = store.get(z.uuid().parse(id));
-      const ids = [...new Set(Object.values(c.speaker.voiceIds).filter(Boolean))];
-      if (!ids.length) throw new Error('当前讲师没有云端音色');
+      const local = c.speech.model === 'index-tts2';
+      const ids = [...new Set(Object.entries(c.speaker.voiceIds)
+        .filter(([model]) => (model === 'index-tts2') === local)
+        .map(([, voice]) => voice).filter(Boolean))];
+      if (!ids.length) throw new Error(local ? '当前讲师没有 IndexTTS 音色' : '当前讲师没有云端音色');
       const answer = await dialog.showMessageBox(window!, {
         type: 'warning',
-        title: '删除云端音色',
-        message: '将删除当前讲师的云端复刻音色。已有本地音视频保留，重新生成需要重新复刻。',
+        title: local ? '删除本地 IndexTTS 音色' : '删除云端音色',
+        message: local ? '将删除服务器保存的这份 IndexTTS 参考音色。重新配音时需要重新创建。'
+          : '将删除当前讲师的云端复刻音色。已有本地音视频保留，重新生成需要重新复刻。',
         buttons: ['取消', '删除音色'],
         defaultId: 0,
         cancelId: 0,

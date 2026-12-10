@@ -61,12 +61,14 @@ export function estimateProduction(course: Course, slides: Slide[], mode: Produc
           durationMs,
           fingerprint: '',
         });
-        const frame =
-          model === 'omnihuman-1.5'
+        cloudJobs++;
+        if (model !== 'heygem-local') {
+          const frame = model === 'omnihuman-1.5'
             ? { width: 1920, height: 1080 }
             : course.assets.find((a) => a.id === course.speaker.idleAssetId)?.info;
-        videoMicros += matteCost(durationMs, frame);
-        cloudJobs += 2;
+          videoMicros += matteCost(durationMs, frame);
+          cloudJobs++;
+        }
       }
     }
   }

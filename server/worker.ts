@@ -14,6 +14,14 @@ export class Worker {
     readonly provider: Provider,
   ) {}
   async recover() {
+    if (this.provider.canRetryInterrupted) {
+      const interrupted = await this.db.query("SELECT id,input FROM jobs WHERE status='running' AND provider_id IS NULL");
+      for (const job of interrupted) {
+        if (this.provider.canRetryInterrupted(JSON.parse(job.input).model))
+          await this.db.exec("UPDATE jobs SET status='queued',updated_at=$1 WHERE id=$2 AND status='running' AND provider_id IS NULL",
+            [new Date().toISOString(), job.id]);
+      }
+    }
     await this.db.exec(
       "UPDATE jobs SET status='unknown',error=$1 WHERE status='running' AND provider_id IS NULL",
       ['服务重启时任务处于提交阶段，需人工核查上游受理状态。'],
@@ -28,6 +36,10 @@ export class Worker {
   }
   stop() {
     if (this.timer) clearInterval(this.timer);
+  }
+  async drain() {
+    this.stop();
+    while (this.busy) await new Promise(resolve => setTimeout(resolve, 100));
   }
   async tick() {
     if (this.busy) return;
@@ -58,8 +70,6 @@ export class Worker {
         let result: ProviderResult;
         if (job.provider_id) result = await this.provider.poll(input, job.provider_id);
         else result = await this.provider.submit(input, job.user_id, job.id);
-        if (input.kind === 'clone' && result.voiceId && !job.provider_id)
-          result = { pendingId: result.voiceId };
         if (result.pendingId) {
           await this.db.exec('UPDATE jobs SET provider_id=$1,updated_at=$2 WHERE id=$3', [
             result.pendingId,

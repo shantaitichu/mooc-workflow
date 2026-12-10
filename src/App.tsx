@@ -55,6 +55,8 @@ import type {
   Course,
   CompositionSettings,
   Slide,
+  SpeechModel,
+  VideoModel,
   WorkspaceState,
   Layout,
   DesktopSettings,
@@ -94,6 +96,11 @@ import { Waveform } from './Waveform';
 import { SpeakerLibrary } from './SpeakerLibrary';
 import { OpenMediaLocation } from './OpenMediaLocation';
 
+const speechModelNames: Record<SpeechModel, string> = {
+  'cosyvoice-v3.5-flash': 'Flash 常规配音',
+  'cosyvoice-v3.5-plus': 'Plus 增强配音',
+  'index-tts2': 'IndexTTS 2 · 服务器本地配音',
+};
 const statusLabels = {
   empty: '待补讲稿',
   ready: '待生成',
@@ -232,6 +239,14 @@ export default function App() {
   const [voiceList, setVoiceList] = useState<Array<{ id: string; model: string; created_at: string }>>([]);
   const [audition, setAudition] = useState<{ voice: string; asset: string; course: string }>();
   useEffect(() => {
+    let current = true;
+    setOverview(undefined);
+    if (state?.account) void api.cloudOverview()
+      .then(value => { if (current) setOverview(value); })
+      .catch(() => {});
+    return () => { current = false; };
+  }, [state?.account?.id, state?.settings.cloudUrl]);
+  useEffect(() => {
     setMarked([]);
     setPresetName('');
   }, [course?.id]);
@@ -298,6 +313,9 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handler);
   }, []);
   const slide = course?.slides.find((s) => s.id === selectedId);
+  const localSpeaker = course?.speech.model === 'index-tts2' || course?.slides.some(s => s.videoModel === 'heygem-local');
+  const localSpeech = overview?.models.some(m => m.id === 'index-tts2' && m.available);
+  const localVideo = overview?.models.some(m => m.id === 'heygem-local' && m.available);
   const index = course?.slides.findIndex((s) => s.id === selectedId) ?? 0;
   const update = (fn: (c: Course) => void) => {
     setCourse((current) => {
@@ -844,9 +862,7 @@ export default function App() {
                         <div>
                           <Mic size={15} />
                           <span>
-                            {speechFor(course, slide).model.includes('plus')
-                              ? 'Plus 增强配音'
-                              : 'Flash 常规配音'}
+                            {speechModelNames[speechFor(course, slide).model]}
                           </span>
                         </div>
                         <div>
@@ -1026,17 +1042,20 @@ export default function App() {
                           </Field>
                           <div className="inspector-divider" />
                           <h3>配音设置</h3>
-                          <Field label="语音模型">
+                          <Field label="语音模型" hint={slide.videoModel === 'heygem-local' ? '本页使用服务器本地路线，配音由 IndexTTS 2 生成。' : undefined}>
                             <select
                               value={speechFor(course, slide).model}
+                              disabled={slide.videoModel === 'heygem-local'}
                               onChange={(e) =>
                                 updateSlide((s) => {
-                                  s.speechOverride = { ...s.speechOverride, model: e.target.value as any };
+                                  s.speechOverride = { ...s.speechOverride, model: e.target.value as SpeechModel };
                                 })
                               }
                             >
                               <option value="cosyvoice-v3.5-flash">CosyVoice Flash · 经济</option>
                               <option value="cosyvoice-v3.5-plus">CosyVoice Plus · 增强</option>
+                              {(localSpeech || speechFor(course, slide).model === 'index-tts2') &&
+                                <option value="index-tts2">{speechModelNames['index-tts2']}</option>}
                             </select>
                           </Field>
                           <Field label={`语速　${speechFor(course, slide).speed.toFixed(2)}×`}>
@@ -1269,7 +1288,7 @@ export default function App() {
                               value={slide.videoModel ?? 'mediakit-lipsync'}
                               onChange={(e) =>
                                 updateSlide((s) => {
-                                  s.videoModel = e.target.value as any;
+                                  s.videoModel = e.target.value as VideoModel;
                                 })
                               }
                             >
@@ -1277,8 +1296,20 @@ export default function App() {
                               <option value="omnihuman-1.5" disabled={!!slide.motionTrack?.length}>
                                 图片直接驱动 · 高成本
                               </option>
+                              {(localVideo || slide.videoModel === 'heygem-local') &&
+                                <option value="heygem-local">服务器本地 · IndexTTS 2 配音 + HeyGem 口型</option>}
                             </select>
                           </Field>
+                          {slide.videoModel === 'heygem-local' && <>
+                            <p className="subtle-note">在讲师档案选择 IndexTTS 2 并创建音色。HeyGem 依次使用动态待机视频、人物动作视频或清晰的正面照片，保留原背景。</p>
+                            <Button onClick={() => {
+                              update(c => {
+                                c.speech.model = 'index-tts2';
+                                c.slides.forEach(s => { s.videoModel = 'heygem-local'; });
+                              });
+                              setToast('现有页面已切换为服务器本地路线');
+                            }}>将本地路线应用到所有现有页面</Button>
+                          </>}
                           <Field label="页面动作模式">
                             <select
                               value={slide.motionId ?? ''}
@@ -1626,7 +1657,7 @@ export default function App() {
                           key: 'imageAssetId',
                           kind: 'image',
                           name: '人物照片',
-                          hint: '导入后使用火山 MediaKit 人像抠图',
+                          hint: localVideo || localSpeaker ? '清晰正面单人照片，可直接用于 HeyGem。' : '导入后使用火山 MediaKit 人像抠图',
                           icon: <ImageIcon />,
                         },
                         {
@@ -1683,11 +1714,14 @@ export default function App() {
                           {slot.kind === 'image' && course.speaker.originalPortraitId && course.speaker.originalPortraitId !== asset?.id && (
                             <OpenMediaLocation courseId={course.id} id={course.speaker.originalPortraitId} label="打开原照保存位置" />
                           )}
-                          {slot.kind === 'image' && <small>导入或重新抠图将上传原照，成功按张计费。</small>}
+                          {slot.kind === 'image' && <small>{localSpeaker
+                            ? 'HeyGem 可直接使用原照。'
+                            : '在线抠图会将原照上传到火山 MediaKit，成功按张计费。'}</small>}
                           {slot.kind === 'video' && (
                             <small>
                               {asset
-                                ? asset.info.transparent ? '已识别透明背景，可直接使用。' : '已保存在本地。移除背景后可用于透明人物合成。'
+                                ? asset.info.transparent ? '已识别透明背景，可直接使用。' : localVideo || localSpeaker
+                                  ? 'HeyGem 可直接使用本视频，并保留原背景。' : '已保存在本地。移除背景后可用于透明人物合成。'
                                 : '仅导入本地文件。如需云端抠像，可在导入后单独选择。'}
                             </small>
                           )}
@@ -1709,14 +1743,22 @@ export default function App() {
                                   r.course.speaker[slot.key] = r.asset.id;
                                   if (slot.kind === 'image') r.course.speaker.originalPortraitId = r.asset.id;
                                   await api.saveCourse(r.course);
-                                  if (slot.kind === 'image') await api.cutPortrait(c.id, r.asset.id);
+                                  if (slot.kind === 'image' && !localSpeaker) await api.cutPortrait(c.id, r.asset.id);
                                 }),
                               )
                             }
                           >
                             {asset ? '更换' : '导入'}
-                            {slot.name}
+                            {slot.name}{slot.kind === 'image' && !localSpeaker ? '并在线抠图' : ''}
                           </Button>
+                          {slot.kind === 'image' && localVideo && !localSpeaker && <button
+                            className="text-button"
+                            disabled={!!busy}
+                            onClick={() => void act('导入人物原照', () => importAsset('image', (c, assetId) => {
+                              c.speaker.originalPortraitId = assetId;
+                              c.speaker.imageAssetId = assetId;
+                            }))}
+                          >仅导入原照（HeyGem）</button>}
                           {slot.key === 'idleAssetId' && (
                             <button
                               className="text-button"
@@ -1800,12 +1842,14 @@ export default function App() {
                       value={course.speech.model}
                       onChange={(e) =>
                         update((c) => {
-                          c.speech.model = e.target.value as any;
+                          c.speech.model = e.target.value as SpeechModel;
                         })
                       }
                     >
                       <option value="cosyvoice-v3.5-flash">CosyVoice Flash</option>
                       <option value="cosyvoice-v3.5-plus">CosyVoice Plus</option>
+                      {(localSpeech || course.speech.model === 'index-tts2') &&
+                        <option value="index-tts2">{speechModelNames['index-tts2']}</option>}
                     </select>
                   </Field>
                   <Field label="可用音色">
@@ -1851,7 +1895,9 @@ export default function App() {
                     试听当前音色
                   </Button>
                   <p className="subtle-note">
-                    试听句「大家好，欢迎来到今天的课程。」首次按短句配音计费，之后可重复播放。
+                    {course.speech.model === 'index-tts2'
+                      ? '参考录音保存在服务器。试听和配音使用本地 IndexTTS 2，模型费用为零。'
+                      : '试听句「大家好，欢迎来到今天的课程。」首次按短句配音计费，之后可重复播放。'}
                   </p>
                   {auditionAsset && <>
                     <audio controls autoPlay={!!activeAudition} src={api.mediaUrl(course.id, auditionAsset)} />
@@ -1873,14 +1919,14 @@ export default function App() {
                   </Button>
                   <Button
                     onClick={() =>
-                      void act('删除云端音色', () =>
+                      void act(course.speech.model === 'index-tts2' ? '删除本地音色' : '删除云端音色', () =>
                         beforeNative(async (c) => {
                           await api.deleteVoices(c.id);
                         }),
                       )
                     }
                   >
-                    删除云端音色
+                    {course.speech.model === 'index-tts2' ? '删除本地 IndexTTS 音色' : '删除云端音色'}
                   </Button>
                 </section>
                 <section className="card">
@@ -2407,7 +2453,7 @@ export default function App() {
             <input type="number" min={0} value={budget} onChange={(e) => setBudget(+e.target.value)} />
           </Field>
           <div className="cost-details">
-            <span>配音 / 人物生成及视频抠像</span>
+            <span>配音 / 人物视频处理</span>
             <b>
               {money(estimate.audioMicros)} / {money(estimate.videoMicros)}
             </b>
