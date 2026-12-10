@@ -85,6 +85,7 @@ import {
   validateCourse,
   clockText,
   voicePreviewFile,
+  withLocalPresenter,
 } from '../shared/domain';
 import { api, isPreview } from './api';
 import { motionCutSpec } from '../shared/motion-track';
@@ -277,7 +278,7 @@ export default function App() {
       if (current && next?.id === current.id && next.revision < current.revision) return current;
       if (!current || !dirtyRef.current) return next;
       if (!next || next.id !== current.id) return current;
-      return {
+      const merged = {
         ...current,
         title: next.title,
         revision: next.revision,
@@ -286,6 +287,7 @@ export default function App() {
         batches: next.batches,
         speaker: { ...current.speaker, voiceIds: next.speaker.voiceIds },
       };
+      return result.capabilities.localModels?.length ? withLocalPresenter(merged) : merged;
     });
   }
   useEffect(() => {
@@ -313,6 +315,10 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handler);
   }, []);
   const slide = course?.slides.find((s) => s.id === selectedId);
+  const localModels = state?.capabilities.localModels ?? [];
+  const localPresenter = localModels.length > 0;
+  const ttsName = localModels.find(m => m.id === 'index-tts2')?.name ?? speechModelNames['index-tts2'];
+  const videoName = localModels.find(m => m.id === 'heygem-local')?.name ?? 'HeyGem（服务器本地）';
   const localSpeaker = course?.speech.model === 'index-tts2' || course?.slides.some(s => s.videoModel === 'heygem-local');
   const localSpeech = overview?.models.some(m => m.id === 'index-tts2' && m.available);
   const localVideo = overview?.models.some(m => m.id === 'heygem-local' && m.available);
@@ -322,7 +328,7 @@ export default function App() {
       if (!current) return current;
       const next = structuredClone(current);
       fn(next);
-      return next;
+      return localPresenter ? withLocalPresenter(next) : next;
     });
     setDirty(true);
   };
@@ -430,7 +436,7 @@ export default function App() {
     { key: 'speaker', icon: <UserRound />, title: '讲师档案' },
     { key: 'motions', icon: <Clapperboard />, title: '动作素材' },
     { key: 'tasks', icon: <ListChecks />, title: '制作任务' },
-    { key: 'billing', icon: <Wallet />, title: '额度与账单' },
+    { key: 'billing', icon: <Wallet />, title: localPresenter ? '模型与预算' : '额度与账单' },
   ];
   if (!state)
     return (
@@ -475,11 +481,11 @@ export default function App() {
         </nav>
         <div className="nav-tip">
           <ShieldCheck size={21} />
-          <strong>本地制作，按需上云</strong>
+          <strong>{localPresenter ? '服务器本地制作' : '本地制作，按需上云'}</strong>
           <p>
-            课件和工程留在电脑，
+            {localPresenter ? 'IndexTTS 2 配音' : '课件和工程留在电脑，'}
             <br />
-            仅上传生成所需的素材。
+            {localPresenter ? 'HeyGem 口型' : '仅上传生成所需的素材。'}
           </p>
         </div>
         <div className="nav-bottom">
@@ -495,7 +501,7 @@ export default function App() {
             <span className="avatar">{state.account ? '教' : '本'}</span>
             <div>
               <b>{state.account ? '机构工作区' : '本地工作区'}</b>
-              <small>{state.account?.email ?? (isPreview ? '浏览器编辑预览' : '尚未连接云服务')}</small>
+              <small>{state.account?.email ?? (localPresenter ? '尚未登录模型服务器' : isPreview ? '浏览器编辑预览' : '尚未连接云服务')}</small>
             </div>
           </div>
         </div>
@@ -862,7 +868,7 @@ export default function App() {
                         <div>
                           <Mic size={15} />
                           <span>
-                            {speechModelNames[speechFor(course, slide).model]}
+                            {localPresenter ? ttsName : speechModelNames[speechFor(course, slide).model]}
                           </span>
                         </div>
                         <div>
@@ -1052,10 +1058,12 @@ export default function App() {
                                 })
                               }
                             >
-                              <option value="cosyvoice-v3.5-flash">CosyVoice Flash · 经济</option>
-                              <option value="cosyvoice-v3.5-plus">CosyVoice Plus · 增强</option>
-                              {(localSpeech || speechFor(course, slide).model === 'index-tts2') &&
-                                <option value="index-tts2">{speechModelNames['index-tts2']}</option>}
+                              {!localPresenter && <>
+                                <option value="cosyvoice-v3.5-flash">CosyVoice Flash · 经济</option>
+                                <option value="cosyvoice-v3.5-plus">CosyVoice Plus · 增强</option>
+                              </>}
+                              {(localPresenter || localSpeech || speechFor(course, slide).model === 'index-tts2') &&
+                                <option value="index-tts2">{ttsName}</option>}
                             </select>
                           </Field>
                           <Field label={`语速　${speechFor(course, slide).speed.toFixed(2)}×`}>
@@ -1286,29 +1294,32 @@ export default function App() {
                           <Field label="数字人生成路线">
                             <select
                               value={slide.videoModel ?? 'mediakit-lipsync'}
+                              disabled={localPresenter}
                               onChange={(e) =>
                                 updateSlide((s) => {
                                   s.videoModel = e.target.value as VideoModel;
                                 })
                               }
                             >
-                              <option value="mediakit-lipsync">动作素材＋口型驱动</option>
-                              <option value="omnihuman-1.5" disabled={!!slide.motionTrack?.length}>
-                                图片直接驱动 · 高成本
-                              </option>
-                              {(localVideo || slide.videoModel === 'heygem-local') &&
-                                <option value="heygem-local">服务器本地 · IndexTTS 2 配音 + HeyGem 口型</option>}
+                              {!localPresenter && <>
+                                <option value="mediakit-lipsync">动作素材＋口型驱动</option>
+                                <option value="omnihuman-1.5" disabled={!!slide.motionTrack?.length}>
+                                  图片直接驱动 · 高成本
+                                </option>
+                              </>}
+                              {(localPresenter || localVideo || slide.videoModel === 'heygem-local') &&
+                                <option value="heygem-local">{localPresenter ? videoName : '服务器本地 · IndexTTS 2 配音 + HeyGem 口型'}</option>}
                             </select>
                           </Field>
                           {slide.videoModel === 'heygem-local' && <>
                             <p className="subtle-note">在讲师档案选择 IndexTTS 2 并创建音色。HeyGem 依次使用动态待机视频、人物动作视频或清晰的正面照片，保留原背景。</p>
-                            <Button onClick={() => {
+                            {!localPresenter && <Button onClick={() => {
                               update(c => {
                                 c.speech.model = 'index-tts2';
                                 c.slides.forEach(s => { s.videoModel = 'heygem-local'; });
                               });
                               setToast('现有页面已切换为服务器本地路线');
-                            }}>将本地路线应用到所有现有页面</Button>
+                            }}>将本地路线应用到所有现有页面</Button>}
                           </>}
                           <Field label="页面动作模式">
                             <select
@@ -1605,8 +1616,8 @@ export default function App() {
                       : view === 'tasks'
                         ? '查看生成进度，恢复中断任务，保留每一次完成的素材。'
                         : view === 'billing'
-                          ? '先看费用，再开始生成。每一笔用量都有记录。'
-                          : '本地工具与境内云服务，按需连接。'}
+                          ? (localPresenter ? '查看服务器本地模型的可用状态。' : '先看费用，再开始生成。每一笔用量都有记录。')
+                          : (localPresenter ? '本地处理工具与模型服务器连接。' : '本地工具与境内云服务，按需连接。')}
                 </p>
               </div>
               {course && dirty && (
@@ -1722,7 +1733,7 @@ export default function App() {
                               {asset
                                 ? asset.info.transparent ? '已识别透明背景，可直接使用。' : localVideo || localSpeaker
                                   ? 'HeyGem 可直接使用本视频，并保留原背景。' : '已保存在本地。移除背景后可用于透明人物合成。'
-                                : '仅导入本地文件。如需云端抠像，可在导入后单独选择。'}
+                                : localPresenter ? '可直接导入视频供 HeyGem 使用。' : '仅导入本地文件。如需云端抠像，可在导入后单独选择。'}
                             </small>
                           )}
                           <Button
@@ -1759,7 +1770,7 @@ export default function App() {
                               c.speaker.imageAssetId = assetId;
                             }))}
                           >仅导入原照（HeyGem）</button>}
-                          {slot.key === 'idleAssetId' && (
+                          {!localPresenter && slot.key === 'idleAssetId' && (
                             <button
                               className="text-button"
                               disabled={
@@ -1787,7 +1798,7 @@ export default function App() {
                               用照片与参考生成待机
                             </button>
                           )}
-                          {asset && slot.kind === 'image' && (
+                          {!localPresenter && asset && slot.kind === 'image' && (
                             <button
                               className="text-button"
                               onClick={() =>
@@ -1801,7 +1812,7 @@ export default function App() {
                               MediaKit 重新抠图
                             </button>
                           )}
-                          {asset && slot.kind === 'video' && !asset.info.transparent && (
+                          {!localPresenter && asset && slot.kind === 'video' && !asset.info.transparent && (
                             <button
                               className="text-button"
                               disabled={!!busy}
@@ -1840,16 +1851,19 @@ export default function App() {
                   <Field label="复刻模型">
                     <select
                       value={course.speech.model}
+                      disabled={localPresenter}
                       onChange={(e) =>
                         update((c) => {
                           c.speech.model = e.target.value as SpeechModel;
                         })
                       }
                     >
-                      <option value="cosyvoice-v3.5-flash">CosyVoice Flash</option>
-                      <option value="cosyvoice-v3.5-plus">CosyVoice Plus</option>
-                      {(localSpeech || course.speech.model === 'index-tts2') &&
-                        <option value="index-tts2">{speechModelNames['index-tts2']}</option>}
+                      {!localPresenter && <>
+                        <option value="cosyvoice-v3.5-flash">CosyVoice Flash</option>
+                        <option value="cosyvoice-v3.5-plus">CosyVoice Plus</option>
+                      </>}
+                      {(localPresenter || localSpeech || course.speech.model === 'index-tts2') &&
+                        <option value="index-tts2">{ttsName}</option>}
                     </select>
                   </Field>
                   <Field label="可用音色">
@@ -1896,7 +1910,7 @@ export default function App() {
                   </Button>
                   <p className="subtle-note">
                     {course.speech.model === 'index-tts2'
-                      ? '参考录音保存在服务器。试听和配音使用本地 IndexTTS 2，模型费用为零。'
+                      ? '参考录音保存在服务器。试听和配音使用本地 IndexTTS 2。'
                       : '试听句「大家好，欢迎来到今天的课程。」首次按短句配音计费，之后可重复播放。'}
                   </p>
                   {auditionAsset && <>
@@ -1959,6 +1973,7 @@ export default function App() {
             )}
             {view === 'motions' && course && (
               <MotionWorkspace
+                localPresenter={localPresenter}
                 key={course.id}
                 course={course}
                 accountId={state.account?.id}
@@ -1970,7 +1985,7 @@ export default function App() {
             )}
             {view === 'tasks' && (
               <>
-                {course && <ProductionHistory key={course.id} course={course} disabled={!!busy || currentTasks.some(t => t.status === 'running')}
+                {course && <ProductionHistory key={course.id} course={course} localPresenter={localPresenter} disabled={!!busy || currentTasks.some(t => t.status === 'running')}
                   submit={async request => {
                     await beforeNative(async c => {
                       if (c.id !== request.courseId) throw new Error('当前课程已更换。');
@@ -1978,8 +1993,9 @@ export default function App() {
                       setToast('已提交本页，可在生成批次中查看进度。');
                     });
                   }} />}
-                {state.account && <details className="card"><summary>云端任务明细与结果恢复（当前账号）</summary>
+                {state.account && <details className="card"><summary>{localPresenter ? '本地模型任务明细与结果恢复' : '云端任务明细与结果恢复（当前账号）'}</summary>
                   <CloudTasks
+                    localModels={localModels}
                     course={course}
                     disabled={dirty || !!busy}
                     recovered={(c) => {
@@ -2042,7 +2058,15 @@ export default function App() {
             )}
             {view === 'billing' && (
               <>
-                {!state.account ? (
+                {localPresenter ? (
+                  <section className="card">
+                    <h2>服务器本地模型</h2>
+                    <div className="cost-details"><span>预算</span><b>不适用</b></div>
+                    <table><thead><tr><th>模型</th><th>状态</th></tr></thead>
+                      <tbody>{localModels.map(m => <tr key={m.id}><td>{m.name}</td><td>{m.available ? '可用' : '不可用'}</td></tr>)}</tbody>
+                    </table>
+                  </section>
+                ) : !state.account ? (
                   <Empty
                     icon={<Wallet size={38} />}
                     title="登录后查看机构额度"
@@ -2240,14 +2264,14 @@ export default function App() {
                   </Button>
                 </section>
                 <section className="card">
-                  <h2>云端账号</h2>
+                  <h2>{localPresenter ? '模型服务器账号' : '云端账号'}</h2>
                   <Field label="服务地址">
                     <input
                       value={settings.cloudUrl}
                       onChange={(e) => setSettings({ ...settings, cloudUrl: e.target.value })}
                     />
                   </Field>
-                  <p className="subtle-note">供应商密钥只配置在服务端。此处连接你部署的慕课云服务。</p>
+                  <p className="subtle-note">{localPresenter ? '登录后可创建本地音色并提交生成任务。' : '供应商密钥只配置在服务端。此处连接你部署的慕课云服务。'}</p>
                   <Button
                     onClick={() =>
                       void act('保存服务地址', async () => {
@@ -2296,7 +2320,7 @@ export default function App() {
                             await api.login(email, password);
                             setPassword('');
                             await refresh();
-                            setToast('已连接机构云服务');
+                            setToast('已连接模型服务');
                           })
                         }
                       >
@@ -2446,25 +2470,25 @@ export default function App() {
                   ? `第 ${productionCourse.slides.indexOf(productionPages[0]) + 1} 页 · ${productionPages[0].title}`
                   : `${productionPages.length} 个页面`}
               </b>
-              <p>复用已有有效素材，只生成受影响的片段。实际时长确认后由服务端报价。</p>
+              <p>{localPresenter ? '配音使用 IndexTTS 2，人物口型使用 HeyGem。' : '复用已有有效素材，只生成受影响的片段。实际时长确认后由服务端报价。'}</p>
             </div>
           </div>
-          <Field label="本次新增费用上限（元）">
-            <input type="number" min={0} value={budget} onChange={(e) => setBudget(+e.target.value)} />
-          </Field>
-          <div className="cost-details">
-            <span>配音 / 人物视频处理</span>
-            <b>
-              {money(estimate.audioMicros)} / {money(estimate.videoMicros)}
-            </b>
-          </div>
-          <div className="cost-details">
-            <span>本次预计新增</span>
-            <b>{money(estimate.totalMicros)}</b>
-          </div>
+          {localPresenter ? <div className="cost-details"><span>预算</span><b>不适用</b></div> : <>
+            <Field label="本次新增费用上限（元）">
+              <input type="number" min={0} value={budget} onChange={(e) => setBudget(+e.target.value)} />
+            </Field>
+            <div className="cost-details">
+              <span>配音 / 人物视频处理</span>
+              <b>{money(estimate.audioMicros)} / {money(estimate.videoMicros)}</b>
+            </div>
+            <div className="cost-details">
+              <span>本次预计新增</span>
+              <b>{money(estimate.totalMicros)}</b>
+            </div>
+          </>}
           <p className="subtle-note">
             可复用：{estimate.reusedPages} 页成片、{estimate.reusedAudio} 段音频、{estimate.reusedVideo}{' '}
-            段人物视频。人物费用按确认后的音频时长计算，预算不足时停止新增提交。
+            段人物视频。{!localPresenter && '人物费用按确认后的音频时长计算，预算不足时停止新增提交。'}
           </p>
           {estimate.cloudJobs === 0 && (
             <p className="subtle-note">本次使用本地录音或已有素材，无需上传或调用模型。</p>
@@ -2482,7 +2506,7 @@ export default function App() {
                   await api.produce({
                     courseId: saved.id,
                     slideIds: productionPages.map((s) => s.id),
-                    budgetMicros: Math.round(budget * 1000000),
+                    budgetMicros: localPresenter ? 0 : Math.round(budget * 1000000),
                     sample,
                     mode,
                   });
@@ -2493,7 +2517,7 @@ export default function App() {
               }
             >
               <Sparkles size={15} />
-              确认预算并生成
+              {localPresenter ? '确认生成' : '确认预算并生成'}
             </Button>
           </div>
         </Modal>

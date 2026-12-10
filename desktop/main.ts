@@ -72,6 +72,7 @@ async function main() {
         Boolean(await findTool('soffice', settings.sofficePath)) ||
         existsSync('C:\\Program Files\\LibreOffice\\program\\soffice.exe'),
       cloudConfigured: Boolean(cloud.account),
+      localModels: store.localModels,
       dataDirectory: store.root,
     };
   }
@@ -253,12 +254,13 @@ async function main() {
         throw new Error('远程服务必须使用 HTTPS');
       parsed.cloudUrl = parsed.cloudUrl.replace(/\/$/, '');
       store.saveSettings(parsed);
-      await cloud.restore();
+      await Promise.all([cloud.discoverModels(), cloud.restore()]);
       changed();
       return capabilities();
     },
     login: async (email: unknown, password: unknown) => {
       const account = await cloud.login(z.email().parse(email), z.string().min(1).max(256).parse(password));
+      await cloud.discoverModels();
       changed();
       return account;
     },
@@ -532,6 +534,7 @@ async function main() {
     if (devUrl) void window.loadURL(devUrl);
     else void window.loadFile(path.join(__dirname, '../dist/index.html'));
   }
+  await cloud.discoverModels();
   createWindow();
   void cloud.restore().then(changed);
   app.on('activate', () => {

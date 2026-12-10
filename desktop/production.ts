@@ -100,11 +100,17 @@ export class Production {
     if (request.recordingId && (!batch || request.operation !== 'audio' ||
       !live.assets.some(a => a.id === request.recordingId && a.kind === 'audio')))
       throw new Error('请选择本课程中的音频文件。');
-    const snapshot = batch ? batchCourse(live, batch) : live;
+    const source = batch ? batchCourse(live, batch) : live;
     if (batch) {
       const page = batch.pages.find(p => p.slide.id === request.slideIds[0]);
       if (!page || request.slideIds.length !== 1) throw new Error('该页不属于此批次');
-      snapshot.slides = [repairSlide(page, request.operation ?? 'resume', Date.now(), request.recordingId)];
+      source.slides = [repairSlide(page, request.operation ?? 'resume', Date.now(), request.recordingId)];
+    }
+    const snapshot = batch ? this.store.forConnectedModels(source) : live;
+    const forkLocalBatch = snapshot !== source;
+    if (forkLocalBatch && snapshot.speaker.id === live.speaker.id) {
+      snapshot.speaker = { ...snapshot.speaker, voiceIds: { ...snapshot.speaker.voiceIds,
+        'index-tts2': live.speaker.voiceIds['index-tts2'] ?? snapshot.speaker.voiceIds['index-tts2'] } };
     }
     const selected = snapshot.slides.filter((s) => request.slideIds.includes(s.id));
     const mode = request.operation === 'audio' ? 'audio' : request.operation === 'video' ? 'video'
@@ -138,11 +144,14 @@ export class Production {
       message: '准备素材',
       createdAt: new Date().toISOString(),
     };
-    const batchId = batch?.id ?? task.id;
+    const batchId = batch && !forkLocalBatch ? batch.id : task.id;
     this.batchIds.set(snapshot, batchId);
     this.store.mutate(live.id, c => {
-      if (!batch) (c.batches ??= []).push({ ...makeBatch(live, selected, batchId, task.createdAt, task.label), mode });
-      else {
+      if (!batch || forkLocalBatch) {
+        const result = makeBatch(snapshot, selected, batchId, task.createdAt, task.label);
+        if (batch) result.pages[0].number = batch.pages.find(p => p.slide.id === selected[0].id)!.number;
+        (c.batches ??= []).push({ ...result, mode });
+      } else {
         const record = c.batches!.find(b => b.id === batchId)!.pages.find(p => p.slide.id === selected[0].id)!;
         record.pending = selected[0];
         delete record.error;
@@ -152,7 +161,8 @@ export class Production {
     this.active.set(task.id, controller);
     this.store.setTask(task);
     this.change();
-    void this.execute(snapshot, selected, task, request.budgetMicros, controller.signal, mode).finally(() =>
+    const budget = this.store.localModels.length ? 0 : request.budgetMicros;
+    void this.execute(snapshot, selected, task, budget, controller.signal, mode).finally(() =>
       this.active.delete(task.id),
     );
     return task.id;

@@ -186,6 +186,7 @@ export interface DesktopSettings {
   exportDirectory: string;
 }
 export interface Capabilities {
+  localModels?: LocalModelStatus[];
   ffmpeg: boolean;
   ffprobe: boolean;
   powerpoint: boolean;
@@ -222,6 +223,7 @@ export interface ModelEntry {
   priceMicros: number;
   maxDurationMs?: number;
 }
+export type LocalModelStatus = Pick<ModelEntry, 'id' | 'name' | 'available'>;
 export interface GenerationInput {
   // Measured on the server from the submitted video before quoting.
   videoFrame?: { width: number; height: number };

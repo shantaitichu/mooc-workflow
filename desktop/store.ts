@@ -11,8 +11,8 @@ import {
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import { newCourse, fingerprint } from '../shared/domain';
-import type { Course, Asset, AssetKind, DesktopSettings, LocalTask, MediaInfo } from '../shared/types';
+import { newCourse, fingerprint, withLocalPresenter } from '../shared/domain';
+import type { Course, Asset, AssetKind, DesktopSettings, LocalModelStatus, LocalTask, MediaInfo } from '../shared/types';
 
 // Discard retired profile-form data when reading older projects. Historical files stay on disk.
 function readCourse(json: string): Course {
@@ -32,6 +32,11 @@ export function inside(root: string, relative: string): string {
 }
 export class WorkspaceStore {
   readonly db: DatabaseSync;
+  localModels: LocalModelStatus[] = [];
+
+  forConnectedModels(course: Course): Course {
+    return this.localModels?.length ? withLocalPresenter(course) : course;
+  }
   constructor(readonly root: string) {
     mkdirSync(root, { recursive: true });
     this.db = new DatabaseSync(path.join(root, 'workspace.sqlite'));
@@ -53,17 +58,17 @@ export class WorkspaceStore {
   }
   list(): Course[] {
     return (this.db.prepare('SELECT data FROM courses WHERE archived=0').all() as { data: string }[])
-      .map((r) => readCourse(r.data))
+      .map((r) => this.forConnectedModels(readCourse(r.data)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   get(id: string): Course {
     const row = this.db.prepare('SELECT data FROM courses WHERE id=? AND archived=0').get(id) as
       { data: string } | undefined;
     if (!row) throw new Error('课程不存在');
-    return readCourse(row.data);
+    return this.forConnectedModels(readCourse(row.data));
   }
   create(title: string): Course {
-    const course = newCourse(title);
+    const course = this.forConnectedModels(newCourse(title));
     mkdirSync(this.courseRoot(course.id), { recursive: true });
     this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(course.id, JSON.stringify(course));
     return course;
@@ -72,7 +77,7 @@ export class WorkspaceStore {
     const current = this.get(incoming.id);
     if (incoming.revision !== current.revision)
       throw new Error('课程已在后台更新，请刷新后再保存；当前更改尚未写入。');
-    const course = structuredClone(incoming);
+    const course = this.forConnectedModels(structuredClone(incoming));
     if (!trusted) {
       course.batches = current.batches;
       course.assets = current.assets;
@@ -348,9 +353,10 @@ export class WorkspaceStore {
       },
     });
     if (!files['course.json']) throw new Error('不是有效的慕课工程包');
-    const course = readCourse(strFromU8(files['course.json']));
+    let course = readCourse(strFromU8(files['course.json']));
     if (course.schemaVersion !== 1 || !Array.isArray(course.slides) || !Array.isArray(course.assets))
       throw new Error('不支持的工程版本');
+    course = this.forConnectedModels(course);
     course.id = randomUUID();
     course.revision = 0;
     course.updatedAt = new Date().toISOString();

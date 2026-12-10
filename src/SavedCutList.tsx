@@ -58,6 +58,7 @@ function CutPreview({ src, cut }: { src: string; cut: SavedMotionCut }) {
 }
 
 interface Props {
+  localPresenter: boolean;
   course: Course;
   busy: string;
   problem: string;
@@ -69,6 +70,7 @@ interface Props {
 }
 export function SavedCutList({
   course,
+  localPresenter,
   busy,
   problem,
   connectionAction,
@@ -91,7 +93,7 @@ export function SavedCutList({
         <div className="motion-shelf-empty">在上方截取并保存片段，再从这里预览、挑选加入动作库。</div>
       ) : (
         <>
-          {problem && (
+          {!localPresenter && problem && (
             <div className="cut-service">
               <small>可选的云端衔接处理 · {problem}　原选段可直接在本地入库。</small>
               <button onClick={connectionAction}>{connectionLabel}</button>
@@ -140,7 +142,7 @@ export function SavedCutList({
                     {generated ? (
                       <span>已生成</span>
                     ) : (
-                      budget !== undefined && (
+                      !localPresenter && budget !== undefined && (
                         <button
                           className="button"
                           disabled={!!busy || !!problem || !source?.info.transparent}

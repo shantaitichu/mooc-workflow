@@ -9,10 +9,12 @@ import './production-history.css';
 
 export function ProductionHistory({
   course,
+  localPresenter,
   disabled,
   submit,
 }: {
   course: Course;
+  localPresenter: boolean;
   disabled: boolean;
   submit: (request: ProductionRequest) => Promise<void>;
 }) {
@@ -31,13 +33,13 @@ export function ProductionHistory({
   const pricingSlide =
     selected && page && order ? repairSlide(page, order.operation, Date.now(), order.recordingId) : selected;
   const estimate =
-    pricingSlide &&
+    !localPresenter && pricingSlide &&
     estimateProduction(
       source,
       [pricingSlide],
       order?.operation === 'resume' ? batch?.mode : order?.operation,
     );
-  const estimateMicros = order?.operation === 'audio' ? estimate?.audioMicros : estimate?.totalMicros;
+  const estimateMicros = estimate ? (order?.operation === 'audio' ? estimate.audioMicros : estimate.totalMicros) : 0;
   const operationName = { resume: '继续生成本页', audio: '仅重做配音', video: '重做人物视频并合成' };
 
   function prepare(slide: Slide, operation: PageOperation, recordingId?: string) {
@@ -52,13 +54,15 @@ export function ProductionHistory({
     const record = existing?.pages.find((p) => p.slide.id === slide.id);
     const context = existing ? batchCourse(course, existing) : source;
     if (existing) setScope(existing.id);
-    const quote = estimateProduction(
-      context,
-      [record ? repairSlide(record, operation, Date.now(), recordingId) : slide],
-      operation === 'resume' ? existing?.mode : operation,
-    );
-    const amount = operation === 'audio' ? quote.audioMicros : quote.totalMicros;
-    setLimit(String(Math.ceil(amount / 10000) / 100));
+    if (!localPresenter) {
+      const quote = estimateProduction(
+        context,
+        [record ? repairSlide(record, operation, Date.now(), recordingId) : slide],
+        operation === 'resume' ? existing?.mode : operation,
+      );
+      const amount = operation === 'audio' ? quote.audioMicros : quote.totalMicros;
+      setLimit(String(Math.ceil(amount / 10000) / 100));
+    }
     setOrder({ id: slide.id, operation, recordingId });
     setError('');
   }
@@ -80,7 +84,7 @@ export function ProductionHistory({
       await submit({
         courseId: course.id,
         slideIds: [order.id],
-        budgetMicros: Math.round(Number(limit) * 1e6),
+        budgetMicros: localPresenter ? 0 : Math.round(Number(limit) * 1e6),
         sample: true,
         batchId: batch?.id,
         operation: batch ? order.operation : undefined,
@@ -255,23 +259,25 @@ export function ProductionHistory({
               : '按当前课程设置生成，单独保存为一个新批次。'}
             {order.operation === 'audio' && '新配音完成后，人物视频和成片需要重新生成。'}
           </p>
-          <p>预计新增 ¥{((estimateMicros ?? 0) / 1e6).toFixed(2)}</p>
-          <label>
-            本次费用上限（元）{' '}
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={limit}
-              onChange={(e) => setLimit(e.target.value)}
-            />
-          </label>
+          {localPresenter ? <p>预算　<b>不适用</b></p> : <>
+            <p>预计新增 ¥{(estimateMicros / 1e6).toFixed(2)}</p>
+            <label>
+              本次费用上限（元）{' '}
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={limit}
+                onChange={(e) => setLimit(e.target.value)}
+              />
+            </label>
+          </>}
           <button
             className="button primary"
-            disabled={disabled || sending || !limit || !Number.isFinite(Number(limit)) || Number(limit) < 0}
+            disabled={disabled || sending || (!localPresenter && (!limit || !Number.isFinite(Number(limit)) || Number(limit) < 0))}
             onClick={() => void confirm()}
           >
-            确认预算并提交
+            {localPresenter ? '确认提交' : '确认预算并提交'}
           </button>
           <button className="button" disabled={sending} onClick={() => setOrder(undefined)}>
             取消

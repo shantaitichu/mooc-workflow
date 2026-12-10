@@ -11,6 +11,7 @@ import { api } from './api';
 import './motion-workspace.css';
 
 interface Props {
+  localPresenter: boolean;
   course: Course;
   accountId?: string;
   cloudUrl: string;
@@ -56,7 +57,7 @@ function MotionOptions({
   );
 }
 
-export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }: Props) {
+export function MotionWorkspace({ course, localPresenter, accountId, cloudUrl, busy, run, goTo }: Props) {
   const source = course.assets.find((a) => a.id === course.speaker.videoAssetId);
   const idle = course.assets.find((a) => a.id === course.speaker.idleAssetId && a.info.transparent);
   const [check, setCheck] = useState(0);
@@ -71,6 +72,7 @@ export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }
   }, [course.speaker.id, source?.id]);
   useEffect(() => {
     let active = true;
+    if (localPresenter) return;
     if (!accountId) {
       setServiceProblem('请先在设置中登录本地后台，连接动作服务。');
       return;
@@ -95,7 +97,7 @@ export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }
     return () => {
       active = false;
     };
-  }, [accountId, cloudUrl, check]);
+  }, [accountId, cloudUrl, check, localPresenter]);
 
   const available = course.speaker.motions.filter((m) => m.reviewed && readyMotion(course, m));
   const archived = course.speaker.motions.filter((m) => !available.includes(m));
@@ -197,7 +199,7 @@ export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }
         <section className="motion-source-empty card">
           <Film size={32} />
           <h2>{source ? '人物动作视频需要先抠像' : '先导入人物动作视频'}</h2>
-          <p>在讲师档案导入带透明背景的动作视频即可剪辑。普通视频可在档案中点击「移除视频背景」。</p>
+          <p>在讲师档案导入带透明背景的动作视频即可剪辑。{!localPresenter && '普通视频可在档案中点击「移除视频背景」。'}</p>
           <button className="button primary" onClick={() => goTo('speaker')}>
             前往讲师档案 <ArrowRight size={14} />
           </button>
@@ -209,6 +211,7 @@ export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }
         </p>
       )}
       <SavedCutList
+        localPresenter={localPresenter}
         key={course.speaker.id}
         course={course}
         busy={busy}
@@ -386,7 +389,7 @@ export function MotionWorkspace({ course, accountId, cloudUrl, busy, run, goTo }
                       载入原选段
                     </button>
                   ) : (
-                    !asset?.info.transparent &&
+                    !localPresenter && !asset?.info.transparent &&
                     asset && (
                       <button
                         className="button"

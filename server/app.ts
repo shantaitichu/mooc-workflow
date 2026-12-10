@@ -52,6 +52,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
   );
   app.get('/health', async () => ({
     ok: true, service: 'mooc-studio', revision: 11, version: '0.1.0', commit: env.MOOC_WORKSTATION_REVISION,
+    localModels: backend.plugin?.models.map(({ id, name, available }) => ({ id, name, available })) ?? [],
   }));
   app.post('/auth/login', async (request) => {
     const key = request.ip;

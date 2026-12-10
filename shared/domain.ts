@@ -127,6 +127,20 @@ export const speechFor = (course: Course, slide: Slide): SpeechSettings => ({
   ...slide.speechOverride,
   model: slide.videoModel === 'heygem-local' ? 'index-tts2' : slide.speechOverride?.model ?? course.speech.model,
 });
+// Project the current pages onto the local provider. Recorded batch settings remain historical.
+export function withLocalPresenter(course: Course): Course {
+  const needsRoute = (slide: Slide) => slide.videoModel !== 'heygem-local' ||
+    (slide.speechOverride?.model && slide.speechOverride.model !== 'index-tts2');
+  if (course.speech.model === 'index-tts2' && !course.slides.some(needsRoute)) return course;
+  return {
+    ...course,
+    speech: { ...course.speech, model: 'index-tts2' },
+    slides: course.slides.map(slide => needsRoute(slide) ? {
+      ...slide, videoModel: 'heygem-local',
+      speechOverride: slide.speechOverride?.model ? { ...slide.speechOverride, model: 'index-tts2' } : slide.speechOverride,
+    } : slide),
+  };
+}
 export function compositionFor(course: Course, slide: Slide): CompositionSettings {
   const preset = course.layoutPresets?.find((p) => p.id === slide.layoutPresetId)?.settings;
   const base = preset ?? course.composition;

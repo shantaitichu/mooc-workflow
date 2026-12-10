@@ -3,13 +3,35 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { WorkspaceStore } from './store';
-import type { Account, CloudJob, GenerationInput, Quote } from '../shared/types';
+import type { Account, CloudJob, GenerationInput, LocalModelStatus, Quote } from '../shared/types';
 import { fingerprint } from '../shared/domain';
 export class CloudClient {
   private accountValue?: Account;
   constructor(readonly store: WorkspaceStore) {}
   get account() {
     return this.accountValue;
+  }
+  async discoverModels() {
+    const base = this.store.settings().cloudUrl;
+    const key = 'local-models:' + base;
+    const cached = this.store.secret(key);
+    this.store.localModels = cached ? JSON.parse(cached) : [];
+    try {
+      const url = new URL(base);
+      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) return;
+      const res = await fetch(base.replace(/\/$/, '') + '/health', { redirect: 'error', signal: AbortSignal.timeout(2500) });
+      if (!res.ok || base !== this.store.settings().cloudUrl) return;
+      const health = await res.json();
+      if (health.service !== 'mooc-studio' || base !== this.store.settings().cloudUrl) return;
+      const models: LocalModelStatus[] = Array.isArray(health.localModels) ? health.localModels.filter(
+        (m: LocalModelStatus) => m && ['index-tts2', 'heygem-local'].includes(m.id)
+          && typeof m.name === 'string' && typeof m.available === 'boolean',
+      ) : [];
+      this.store.localModels = models;
+      if (JSON.stringify(models) !== cached) this.store.setSecret(key, JSON.stringify(models));
+    } catch {
+      // Keep the most recently confirmed route for this endpoint while disconnected.
+    }
   }
   private token(): string {
     const encrypted = this.store.secret(`session:${this.store.settings().cloudUrl}`);
