@@ -269,6 +269,7 @@ async function main() {
       changed();
     },
     cloudOverview: () => cloud.request('/overview'),
+    localModelLibrary: () => cloud.request('/model-library'),
     cloudJobs: () => cloud.request('/jobs'),
     recoverCloudResult: (courseId: unknown, jobId: unknown) =>
       production.recoverCloudResult(z.uuid().parse(courseId), z.uuid().parse(jobId)),

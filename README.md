@@ -14,6 +14,21 @@ Windows 数字人课程制作客户端。以 PPT 页面组织讲稿、配音、�
 
 在服务器的 `.env` 设置 `MOOC_MODEL_PLUGIN=local-presenter`，填写 `INDEXTTS_DIR`、`INDEXTTS_PYTHON`、`HEYGEM_DIR` 和 `HEYGEM_PYTHON` 的绝对路径，并在 `ENABLED_VERIFIED_MODELS` 加入 `index-tts2,heygem-local`。插件使用服务器的磁盘和 GPU，模型任务计费为 0。配音任务复用已加载的权重，切换至 HeyGem 前释放显存。本机只用在线服务时，`MOOC_MODEL_PLUGIN` 留空。
 
+#### 给课程换配音或口型权重
+
+在服务器打开「模型与预算」可看到模型目录的绝对路径。插件共用已安装引擎的 Python 环境、配置和辅助模型。IndexTTS 2 直接调用原生推理接口，HeyGem 直接调用视频处理器。
+
+| 用途 | 默认目录（相对于服务器项目） | 可添加的单个文件 |
+| --- | --- | --- |
+| 配音 | `.data/models/index-tts2/` | 与当前 IndexTTS 2 架构及配置兼容的完整 GPT 主权重 `.pth` |
+| 口型 | `.data/models/heygem-local/` | 与当前 HeyGem anylang 架构兼容的 DINet 主权重 `.pth`，含 `face_G` |
+
+1. 将来自可信来源的对应权重复制到该子目录。大文件可先用 `.part` 后缀复制，完成后改成 `.pth`。
+2. 打开课程，在「模型与预算」点「刷新模型目录」，选择文件名，点「保存更改」。下一次试听或生成会使用所选权重。选择「随引擎安装的默认权重」可恢复原配置。
+3. 课程与生成批次按文件内容识别所选权重。改名仍可识别。需要继续旧批次时，保留当时使用的权重。更新项目可直接拉取 GitHub，模型目录独立保存在服务器。
+
+分词器、声码器、人脸检测等组件由引擎提供，每个架构安装一次。换同架构的主权重只需放文件；接入另一种架构要为它增加相应的加载和推理代码。要更换根目录，在服务器 `.env` 设置 `MOOC_MODELS_DIR` 并重启后台。
+
 ### 从 GitHub 更新 Windows 模型服务器
 
 在服务器项目目录一次性运行 `git config --local core.hooksPath deploy/windows/hooks` 和 `git config --local pull.ff only`，然后双击 `启动服务器本地模型.cmd`。此入口使用 Node.js 24+ 和项目的 Electron 依赖，优先采用 `.data/runtime` 中的 Node。首次部署需要按下文安装 npm 依赖、Electron 和换页组件。

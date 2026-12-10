@@ -372,6 +372,7 @@ export class Production {
             {
               kind: 'speech',
               model: settings.model,
+              weightId: settings.model === 'index-tts2' ? course.localWeights?.['index-tts2'] : undefined,
               text: segment.text,
               ssml: toSSML(spoken, lineBreaks ? { ...settings, sentencePauseMs: 0 } : settings),
               speed: settings.speed,
@@ -508,6 +509,7 @@ export class Production {
           {
             kind: lipSync ? 'lipsync' : 'avatar',
             model,
+            weightId: model === 'heygem-local' ? course.localWeights?.['heygem-local'] : undefined,
             audioAssetId: audioId,
             videoAssetId,
             imageAssetId:
@@ -646,7 +648,8 @@ export class Production {
     if (previous) return previous.id;
     const signal = new AbortController().signal;
     const job = await this.cloud.generate(
-      { kind: 'speech', model, ...await this.speechInput(c, model, signal), text, fingerprint: key },
+      { kind: 'speech', model, weightId: model === 'index-tts2' ? c.localWeights?.['index-tts2'] : undefined,
+        ...await this.speechInput(c, model, signal), text, fingerprint: key },
       { micros: model === 'index-tts2' ? 0 : 3000 },
       signal,
       () => {},

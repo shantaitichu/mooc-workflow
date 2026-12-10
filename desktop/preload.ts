@@ -25,6 +25,7 @@ const api: DesktopAPI = {
   login: (email, password) => call('login', email, password),
   logout: () => call('logout'),
   cloudOverview: () => call('cloudOverview'),
+  localModelLibrary: () => call('localModelLibrary'),
   grant: (email, amount, key) => call('grant', email, amount, key),
   createAuthor: (email, password) => call('createAuthor', email, password),
   voices: () => call('voices'),

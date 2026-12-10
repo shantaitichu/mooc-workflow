@@ -19,6 +19,7 @@ const inputSchema = z
   .object({
     kind: z.enum(['speech', 'lipsync', 'motion', 'avatar', 'clone', 'cutout', 'matte']),
     model: z.string().min(1).max(100),
+    weightId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     text: z.string().max(5000).optional(),
     ssml: z.string().max(20000).optional(),
     voiceId: z.string().max(200).optional(),
@@ -54,6 +55,14 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     ok: true, service: 'mooc-studio', revision: 11, version: '0.1.0', commit: env.MOOC_WORKSTATION_REVISION,
     localModels: backend.plugin?.models.map(({ id, name, available }) => ({ id, name, available })) ?? [],
   }));
+  app.get('/model-library', async request => {
+    const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')
+      && ['localhost', '127.0.0.1', '[::1]'].includes(request.hostname)
+      && !request.headers.forwarded && !request.headers['x-forwarded-for'];
+    if (!loopback) await account(request);
+    if (!backend.plugin?.library) throw Object.assign(new Error('当前服务没有本地模型目录'), { statusCode: 404 });
+    return backend.plugin.library();
+  });
   app.post('/auth/login', async (request) => {
     const key = request.ip;
     const item = limits.get(key);
@@ -237,7 +246,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
       (model.kind !== input.kind && !(input.kind === 'clone' && model.kind === 'speech'))
     )
       throw new Error(model?.reason ?? '模型与任务不匹配');
-    backend.validate(input);
+    await backend.validate(input);
     const media: Record<string, any> = {};
     for (const field of ['audioAssetId', 'videoAssetId', 'imageAssetId'] as const)
       if (input[field]) media[field] = await objects.owned(user.id, input[field]!);

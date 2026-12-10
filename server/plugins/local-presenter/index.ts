@@ -8,6 +8,7 @@ import type { GenerationInput } from '../../../shared/types';
 import type { ObjectStore } from '../../objects';
 import type { ProviderResult } from '../../providers';
 import { indexTtsWorker, runner } from './index-tts-worker';
+import { ModelLibrary } from './model-library';
 import type { ModelPlugin } from '../../model-backend';
 import { maxPresenterVideoMs } from '../../../shared/domain';
 
@@ -104,7 +105,7 @@ export class LocalModels {
     await this.objects.owned(user, id);
     await writeFile(target, await this.objects.read(id), { mode: 0o600, flag: 'wx' });
   }
-  private async synthesize(input: GenerationInput, userId: string, dir: string): Promise<ProviderResult> {
+  private async synthesize(input: GenerationInput, userId: string, dir: string, weight?: string): Promise<ProviderResult> {
     let reference: string;
     if (input.audioAssetId) {
       reference = path.join(dir, 'reference.wav');
@@ -130,7 +131,7 @@ export class LocalModels {
         await writeFile(textFile, part, { mode: 0o600 });
         await rm(fragment, { force: true });
         await indexTtsWorker.synthesize(this.env.INDEXTTS_PYTHON!, this.env.INDEXTTS_DIR!,
-          { voice: reference, textFile, output: fragment });
+          { voice: reference, textFile, output: fragment }, weight, input.weightId);
         await this.media(fragment, 'audio');
         await run(this.ffmpeg(), ['-nostdin', '-y', '-v', 'error', '-i', fragment, '-map', '0:a:0', '-af', 'atempo=' + speed,
           '-ar', String(sampleRate), '-ac', '1', '-f', 's16le', raw]);
@@ -147,7 +148,7 @@ export class LocalModels {
     return { bytes: await readFile(output), mime: 'audio/wav' };
   }
 
-  async submit(input: GenerationInput, userId: string, requestId: string): Promise<ProviderResult> {
+  async submit(input: GenerationInput, userId: string, requestId: string, weight?: string): Promise<ProviderResult> {
     const issue = localModelIssue(input.model, this.env);
     if (issue) throw new Error(issue);
     const dir = await mkdtemp(path.join(this.objects.directory, 'local-job-'));
@@ -164,7 +165,7 @@ export class LocalModels {
         await rename(normalized, voice);
         return { voiceId: id };
       }
-      if (input.model === indexTts && input.kind === 'speech') return await this.synthesize(input, userId, dir);
+      if (input.model === indexTts && input.kind === 'speech') return await this.synthesize(input, userId, dir, weight);
       if (input.model !== heyGem || input.kind !== 'lipsync') throw new Error('本地模型与任务类型不匹配');
       const video = path.join(dir, 'presenter.mp4');
       const audio = path.join(dir, 'speech.wav');
@@ -173,7 +174,7 @@ export class LocalModels {
       await this.writeInput(userId, input.audioAssetId, audio);
       await indexTtsWorker.withHeyGem(() => run(this.env.HEYGEM_PYTHON!, [
         runner, 'heygem', '--root', this.env.HEYGEM_DIR!, '--video', video,
-        '--audio', audio, '--output', output], { timeoutMs: 2 * 3600000 }));
+        '--audio', audio, '--output', output, ...(weight ? ['--weight', weight] : [])], { timeoutMs: 2 * 3600000 }));
       const info = await this.media(output, 'video');
       if (input.videoFrame && (info.width !== input.videoFrame.width || info.height !== input.videoFrame.height))
         throw new Error('HeyGem 产物尺寸与输入人物视频不一致');
@@ -188,6 +189,7 @@ export class LocalModels {
 
 export function createPlugin(objects: ObjectStore, env: NodeJS.ProcessEnv): ModelPlugin {
   const local = new LocalModels(objects, env);
+  const library = new ModelLibrary(env.MOOC_MODELS_DIR || '.data/models');
   const enabled = new Set((env.ENABLED_VERIFIED_MODELS ?? '').split(',').map(id => id.trim()));
   const models = [
     { id: indexTts, name: 'IndexTTS 2（服务器本地）', kind: 'speech' as const, unit: '万字符', acceptsSpeechReference: true },
@@ -199,8 +201,18 @@ export function createPlugin(objects: ObjectStore, env: NodeJS.ProcessEnv): Mode
   return {
     models,
     retryInterrupted: true,
-    validate(input) { if (input.kind === 'speech') localSpeechParts(input); },
-    submit: local.submit.bind(local),
+    library: () => library.list(),
+    async validate(input) {
+      if (input.kind === 'speech') localSpeechParts(input);
+      if (input.weightId) {
+        if (input.kind !== 'speech' && input.kind !== 'lipsync') throw new Error('此任务不使用可替换权重');
+        await library.resolve(input.model, input.weightId);
+      }
+    },
+    async submit(input, userId, requestId) {
+      const file = input.weightId ? await library.resolve(input.model, input.weightId) : undefined;
+      return local.submit(input, userId, requestId, file);
+    },
     async poll() { throw new Error('本地模型任务没有上游任务 ID'); },
     deleteVoice: local.deleteVoice.bind(local),
     shutdown: () => indexTtsWorker.shutdown(),

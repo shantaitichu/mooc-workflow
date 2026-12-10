@@ -109,6 +109,7 @@ function previewAPI(): DesktopAPI {
     login: unsupported,
     logout: async () => {},
     cloudOverview: unsupported,
+    localModelLibrary: unsupported,
     grant: unsupported,
     createAuthor: unsupported,
     voices: async () => [],

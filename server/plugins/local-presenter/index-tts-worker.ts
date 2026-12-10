@@ -36,8 +36,8 @@ export class IndexTtsWorker {
     this.tail = next.catch(() => {});
     return next;
   }
-  private start(python: string, root: string, script: string, key: string): Runtime {
-    const child = spawn(python, ['-s', '-B', '-u', script, 'tts-worker', '--root', root], {
+  private start(python: string, root: string, script: string, key: string, weight?: string): Runtime {
+    const child = spawn(python, ['-s', '-B', '-u', script, 'tts-worker', '--root', root, ...(weight ? ['--weight', weight] : [])], {
       windowsHide: true, shell: false, stdio: 'pipe',
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     });
@@ -99,13 +99,13 @@ export class IndexTtsWorker {
       })]);
     } finally { clearTimeout(killTimer); clearTimeout(guard); }
   }
-  synthesize(python: string, root: string, request: SynthesisRequest) {
+  synthesize(python: string, root: string, request: SynthesisRequest, weight?: string, weightId?: string) {
     return this.serialize(async () => {
       const script = runner;
-      const key = JSON.stringify([python, root, script]);
+      const key = JSON.stringify([python, root, script, weightId]);
       if (this.runtime && (this.runtime.key !== key || this.runtime.stopping)) await this.close(this.runtime);
       if (this.shuttingDown) throw new Error('后台正在关闭');
-      const runtime = this.runtime ?? this.start(python, root, script, key);
+      const runtime = this.runtime ?? this.start(python, root, script, key, weight);
       clearTimeout(runtime.idle);
       runtime.stderr = '';
       const id = randomUUID();

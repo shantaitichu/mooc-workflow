@@ -166,10 +166,14 @@ export const segmentsFor = (slide: Slide): Segment[] =>
     : slide.segments;
 const assetHash = (course: Course, assetId?: string) =>
   course.assets.find((a) => a.id === assetId)?.sha256 ?? assetId;
+function voiceIdentity(course: Course, model: SpeechSettings['model']) {
+  return model === 'index-tts2' && course.speaker.voiceAssetId
+    ? 'reference:' + assetHash(course, course.speaker.voiceAssetId) : course.speaker.voiceIds[model];
+}
 export function speechVoiceKey(course: Course, model: SpeechSettings['model']) {
-  if (model === 'index-tts2' && course.speaker.voiceAssetId)
-    return 'reference:' + assetHash(course, course.speaker.voiceAssetId);
-  return course.speaker.voiceIds[model];
+  const voice = voiceIdentity(course, model);
+  const weight = model === 'index-tts2' && course.localWeights?.['index-tts2'];
+  return voice && weight ? voice + '/weight:' + weight : voice;
 }
 export function heyGemSource(course: Course) {
   for (const id of [course.speaker.idleAssetId, course.speaker.videoAssetId]) {
@@ -188,7 +192,7 @@ export function segmentFingerprint(
   stage: 'audio' | 'video',
 ): string {
   const speech = speechFor(course, slide);
-  const voiceId = speechVoiceKey(course, speech.model);
+  const voiceId = voiceIdentity(course, speech.model);
   const audio = fingerprint(
     slide.recordedAudioId
       ? { stage: 'audio', version: 1, recording: assetHash(course, slide.recordedAudioId) }
@@ -208,6 +212,7 @@ export function segmentFingerprint(
             text: segment.text,
             take: segment.take ?? 0,
             speech,
+            weight: speech.model === 'index-tts2' ? course.localWeights?.['index-tts2'] : undefined,
             voice: voiceId ? fingerprint(voiceId) : course.speaker.voiceSignatures?.[speech.model],
           },
   );
@@ -219,6 +224,7 @@ export function segmentFingerprint(
     audio,
     take: slide.videoTake ?? 0,
     model: slide.videoModel ?? 'mediakit-lipsync',
+    weight: slide.videoModel === 'heygem-local' ? course.localWeights?.['heygem-local'] : undefined,
     source: assetHash(course, motion?.assetId ?? course.speaker.videoAssetId),
     image: slide.videoModel === 'heygem-local' ? undefined : assetHash(course, course.speaker.imageAssetId),
     loop: motion?.loopable ?? false,

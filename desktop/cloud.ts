@@ -47,10 +47,11 @@ export class CloudClient {
       method: method ?? (body ? 'POST' : 'GET'),
       headers: {
         'Content-Type': 'application/json',
-        ...(route === '/auth/login' ? {} : { Authorization: `Bearer ${this.token()}` }),
+        ...(route === '/auth/login' || (route === '/model-library' && ['127.0.0.1', 'localhost'].includes(url.hostname))
+          ? {} : { Authorization: `Bearer ${this.token()}` }),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(route === '/model-library' ? 180000 : 30000),
       redirect: 'error',
     });
     const result = (await response.json()) as any;
@@ -145,6 +146,7 @@ export class CloudClient {
       fingerprint: input.fingerprint,
       kind: input.kind,
       model: input.model,
+      weight: input.weightId,
     });
     let stored = this.store.remote(cacheKey);
     let job: CloudJob | undefined;

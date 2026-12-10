@@ -18,6 +18,7 @@ export function batchCourse(course: Course, batch: ProductionBatch): Course {
   return {
     ...course,
     ...batch.settings,
+    localWeights: batch.settings.localWeights,
     slides: batch.pages.map((page) => page.pending ?? page.slide),
     artifacts: course.artifacts.filter((a) => ids.has(a.id)),
   };
@@ -30,12 +31,12 @@ export function makeBatch(
   createdAt: string,
   label: string,
 ): ProductionBatch {
-  const { speech, composition, layoutPresets, speaker } = course;
+  const { speech, composition, layoutPresets, speaker, localWeights } = course;
   return {
     id,
     createdAt,
     label,
-    settings: structuredClone({ speech, composition, layoutPresets, speaker }),
+    settings: structuredClone({ speech, composition, layoutPresets, speaker, localWeights }),
     pages: slides.map((slide) => {
       const output = pageOutputs(course, slide);
       return {

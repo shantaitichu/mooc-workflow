@@ -1,4 +1,5 @@
 import { TimelineWorkspace } from './TimelineWorkspace';
+import { LocalModelSettings, useModelLibrary, weightName } from './LocalModelLibrary';
 import { CanvasSettings } from './CanvasSettings';
 import { MotionWorkspace } from './MotionWorkspace';
 import { presets, layoutNames } from '../shared/layout';
@@ -318,8 +319,11 @@ export default function App() {
   const slide = course?.slides.find((s) => s.id === selectedId);
   const localModels = state?.capabilities.localModels ?? [];
   const localPresenter = localModels.length > 0;
-  const ttsName = localModels.find(m => m.id === 'index-tts2')?.name ?? speechModelNames['index-tts2'];
-  const videoName = localModels.find(m => m.id === 'heygem-local')?.name ?? 'HeyGem（服务器本地）';
+  const catalog = useModelLibrary(localPresenter ? state?.settings.cloudUrl : undefined, state?.account?.id);
+  const localName = (id: 'index-tts2' | 'heygem-local', fallback: string) =>
+    [localModels.find(m => m.id === id)?.name ?? fallback, weightName(catalog.library, id, course?.localWeights?.[id])].filter(Boolean).join(' · ');
+  const ttsName = localName('index-tts2', speechModelNames['index-tts2']);
+  const videoName = localName('heygem-local', 'HeyGem（服务器本地）');
   const localSpeaker = course?.speech.model === 'index-tts2' || course?.slides.some(s => s.videoModel === 'heygem-local');
   const localSpeech = overview?.models.some(m => m.id === 'index-tts2' && m.available);
   const localVideo = overview?.models.some(m => m.id === 'heygem-local' && m.available);
@@ -469,7 +473,7 @@ export default function App() {
               className={view === n.key ? 'active' : ''}
               onClick={() => {
                 setView(n.key);
-                if (n.key === 'billing' && state.account)
+                if (n.key === 'billing' && state.account && !localPresenter)
                   void act('读取账单', async () => setOverview(await api.cloudOverview()));
               }}
             >
@@ -2064,13 +2068,13 @@ export default function App() {
             {view === 'billing' && (
               <>
                 {localPresenter ? (
-                  <section className="card">
-                    <h2>服务器本地模型</h2>
-                    <div className="cost-details"><span>预算</span><b>不适用</b></div>
-                    <table><thead><tr><th>模型</th><th>状态</th></tr></thead>
-                      <tbody>{localModels.map(m => <tr key={m.id}><td>{m.name}</td><td>{m.available ? '可用' : '不可用'}</td></tr>)}</tbody>
-                    </table>
-                  </section>
+                  <LocalModelSettings catalog={catalog} models={localModels} course={course}
+                    select={(family, id) => update(c => {
+                      const weights = { ...c.localWeights };
+                      if (id) weights[family] = id;
+                      else delete weights[family];
+                      c.localWeights = weights;
+                    })} />
                 ) : !state.account ? (
                   <Empty
                     icon={<Wallet size={38} />}
@@ -2475,7 +2479,7 @@ export default function App() {
                   ? `第 ${productionCourse.slides.indexOf(productionPages[0]) + 1} 页 · ${productionPages[0].title}`
                   : `${productionPages.length} 个页面`}
               </b>
-              <p>{localPresenter ? '配音使用 IndexTTS 2，人物口型使用 HeyGem。' : '复用已有有效素材，只生成受影响的片段。实际时长确认后由服务端报价。'}</p>
+              <p>{localPresenter ? `配音使用 ${ttsName}，人物口型使用 ${videoName}。` : '复用已有有效素材，只生成受影响的片段。实际时长确认后由服务端报价。'}</p>
             </div>
           </div>
           {localPresenter ? <div className="cost-details"><span>预算</span><b>不适用</b></div> : <>

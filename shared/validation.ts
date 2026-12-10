@@ -33,6 +33,10 @@ export const motionTrackSchema = z.array(z.object({
   anchorMs: z.number().int().nonnegative().optional(),
 })).max(500);
 export const courseSchema = z.object({
+  localWeights: z.object({
+    'index-tts2': z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    'heygem-local': z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  }).optional(),
   schemaVersion: z.literal(1),
   id: z.uuid(),
   title: z.string().min(1).max(200),

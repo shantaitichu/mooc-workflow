@@ -38,7 +38,7 @@ def configure(root):
     sys.addaudithook(local_connections)
 
 
-def load_speech(root):
+def load_speech(root, weight=None):
     hub = str(root / "hf_download" / "hub")
     os.environ.update(HF_HUB_CACHE=hub, HUGGINGFACE_HUB_CACHE=hub)
     # This distribution sets a relative cache in infer_v2 at import time.
@@ -46,17 +46,27 @@ def load_speech(root):
     from indextts.infer_v2 import IndexTTS2
     os.environ.update(HF_HUB_CACHE=hub, HUGGINGFACE_HUB_CACHE=hub)
     model_dir = root / "checkpoints"
-    return IndexTTS2(model_dir=str(model_dir), cfg_path=str(model_dir / "config.yaml"),
-                      is_fp16=True, use_cuda_kernel=False)
+    config = model_dir / "config.yaml"
+    options = dict(model_dir=str(model_dir), is_fp16=True, use_cuda_kernel=False)
+    if weight is None:
+        return IndexTTS2(cfg_path=str(config), **options)
+    from omegaconf import OmegaConf
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as temp:
+        selected = OmegaConf.load(config)
+        selected.gpt_checkpoint = str(weight)
+        config = Path(temp) / "config.yaml"
+        OmegaConf.save(selected, config)
+        return IndexTTS2(cfg_path=str(config), **options)
 
 
 def speech(model, voice, text_file, output):
     model.infer(spk_audio_prompt=str(voice), text=text_file.read_text(encoding="utf-8-sig"),
                 output_path=str(output))
 
-def speech_worker(root):
+def speech_worker(root, weight):
     import json
-    model = load_speech(root)
+    model = load_speech(root, weight)
     for line in sys.stdin:
         request = json.loads(line)
         try:
@@ -70,10 +80,9 @@ def speech_worker(root):
         print("\n@@MOOC_TTS@@" + json.dumps(reply, ensure_ascii=True), flush=True)
 
 
-def heygem(root, video, audio, output):
-    import asyncio
+def heygem(root, video, audio, output, weight):
     import shutil
-    from urllib.parse import unquote, urlsplit
+    from uuid import uuid4
 
     # Keep HeyGem's logs, face caches and generated clips inside this job. Only
     # link the package's installed code and model weights into its working dir.
@@ -113,7 +122,16 @@ def heygem(root, video, audio, output):
             link_directory(entry, work / landmark / entry.name)
         elif entry.is_file() and entry.suffix == ".py":
             shutil.copyfile(entry, work / landmark / entry.name)
-    link_directory(root / landmark / "checkpoints" / "anylang", work / landmark / "checkpoints" / "anylang")
+    anylang = work / landmark / "checkpoints" / "anylang"
+    if weight is None:
+        link_directory(root / landmark / "checkpoints" / "anylang", anylang)
+    else:
+        anylang.mkdir()
+        target = anylang / "dinet_v1_20240131.pth"
+        try:
+            os.link(weight, target)
+        except OSError:
+            shutil.copyfile(weight, target)
     for name in ("change", "face_cache", "flagged", "log", "output", "pre_save", "result",
                  "save", "temp", "tmp", "生成结果", "批量任务"):
         (work / name).mkdir(exist_ok=True)
@@ -126,10 +144,7 @@ def heygem(root, video, audio, output):
     os.environ["PYTHONPATH"] = os.pathsep.join((str(root), str(root / "service")))
     os.environ["PYTHONIOENCODING"] = "utf-8"
     os.environ["PYTHONUTF8"] = "1"
-    from cy_app import VideoProcessor, setup_fastapi_app
-    import httpx
-
-    # Call the packaged ASGI route in process, without publishing a model service.
+    from cy_app import VideoProcessor
     processor = VideoProcessor()
     # A cold Windows worker can take more than the package's ten seconds to
     # return its first face measurement. Extend only this job's reply queue.
@@ -140,38 +155,22 @@ def heygem(root, video, audio, output):
             timeout = 180
         return read_face_reply(block=block, timeout=timeout)
     face_reply.get = wait_for_face
-    app = setup_fastapi_app(processor)
-
-    generated = work / "generated.mp4"
-
-    async def generate():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://127.0.0.1:8000", trust_env=False,
-                                     timeout=None, follow_redirects=False) as client:
-            response = await client.post("/", json={"audio_file": str(audio), "video_file": str(video),
-                                                    "if_gfpgan": False})
-            response.raise_for_status()
-            data = response.json()
-            if data.get("status") != "success":
-                raise RuntimeError("HeyGem: " + str(data.get("message", "generation failed"))[:400])
-            uri = urlsplit(data.get("output_video_url", ""))
-            name = Path(unquote(uri.path)).name
-            if not name or not name.lower().endswith(".mp4"):
-                raise RuntimeError("HeyGem returned no MP4 file")
-            local = work / "生成结果" / name
-            if local.is_file():
-                shutil.copyfile(local, generated)
-                return
-            # Some editions serve their result through a mounted ASGI static path.
-            if not uri.path.startswith("/") or uri.path.startswith("//"):
-                raise RuntimeError("Invalid HeyGem output path")
-            async with client.stream("GET", uri.path) as result:
-                result.raise_for_status()
-                with generated.open("wb") as fp:
-                    async for chunk in result.aiter_bytes():
-                        fp.write(chunk)
-
-    asyncio.run(generate())
+    filename = uuid4().hex + ".mp4"
+    result_dir = work / "生成结果"
+    generated = result_dir / filename
+    status = ""
+    for update in processor.process_video(False, str(audio), str(video), 4, False,
+                                          "使用上传的视频驱动", 0.0, output_filename=filename):
+        # This edition yields (video_path, status, download_path) and can choose
+        # its own filename even when the caller supplies output_filename.
+        if isinstance(update, (tuple, list)) and len(update) >= 2:
+            status = str(update[1])[:400]
+            if isinstance(update[0], str):
+                candidate = (work / update[0]).resolve()
+                if candidate.parent == result_dir and candidate.suffix.lower() == ".mp4":
+                    generated = candidate
+    if not generated.is_file() or not generated.stat().st_size:
+        raise RuntimeError("HeyGem returned no video: " + status)
 
     # The bundled model renders at 24 fps and may resize the reference to 720p.
     # Return to the reference canvas and use the original narration as the clock.
@@ -208,9 +207,11 @@ def main():
     commands = parser.add_subparsers(dest="operation", required=True)
     for name, inputs in (("tts", ("voice", "text-file")), ("heygem", ("video", "audio"))):
         sub = commands.add_parser(name)
+        sub.add_argument("--weight", type=lambda value: Path(value).resolve())
         for key in ("root", "output", *inputs):
             sub.add_argument("--" + key, required=True, type=lambda value: Path(value).resolve())
     worker = commands.add_parser("tts-worker")
+    worker.add_argument("--weight", type=lambda value: Path(value).resolve())
     worker.add_argument("--root", required=True, type=lambda value: Path(value).resolve())
     args = parser.parse_args()
     # Bundled inference libraries parse argv again inside their worker processes.
@@ -218,12 +219,12 @@ def main():
     configure(args.root)
     if args.operation == "tts-worker":
         sys.stdin.reconfigure(encoding="utf-8")
-        speech_worker(args.root)
+        speech_worker(args.root, args.weight)
         return
     if args.operation == "tts":
-        speech(load_speech(args.root), args.voice, args.text_file, args.output)
+        speech(load_speech(args.root, args.weight), args.voice, args.text_file, args.output)
     else:
-        heygem(args.root, args.video, args.audio, args.output)
+        heygem(args.root, args.video, args.audio, args.output, args.weight)
     if not args.output.is_file() or not args.output.stat().st_size:
         raise RuntimeError("Model produced no output")
 

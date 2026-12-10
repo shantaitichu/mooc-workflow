@@ -158,10 +158,11 @@ export interface ProductionBatch {
   id: string;
   createdAt: string;
   label: string;
-  settings: Pick<Course, 'speech' | 'composition' | 'layoutPresets' | 'speaker'>;
+  settings: Pick<Course, 'speech' | 'composition' | 'layoutPresets' | 'speaker' | 'localWeights'>;
   pages: BatchPage[];
 }
 export interface Course {
+  localWeights?: Partial<Record<'index-tts2' | 'heygem-local', string>>;
   batches?: ProductionBatch[];
   schemaVersion: 1;
   id: string;
@@ -225,7 +226,12 @@ export interface ModelEntry {
   maxDurationMs?: number;
 }
 export type LocalModelStatus = Pick<ModelEntry, 'id' | 'name' | 'available'>;
+export interface LocalModelLibrary {
+  directory: string;
+  families: { model: 'index-tts2' | 'heygem-local'; format: string; folder: string; weights: { id: string; name: string }[] }[];
+}
 export interface GenerationInput {
+  weightId?: string;
   // Measured on the server from the submitted video before quoting.
   videoFrame?: { width: number; height: number };
   imageFrame?: { width: number; height: number };
@@ -329,6 +335,7 @@ export interface DesktopAPI {
   login(email: string, password: string): Promise<Account>;
   logout(): Promise<void>;
   cloudOverview(): Promise<{ wallet: Wallet; ledger: LedgerEntry[]; models: ModelEntry[] }>;
+  localModelLibrary(): Promise<LocalModelLibrary>;
   cloudJobs(): Promise<CloudJob[]>;
   recoverCloudResult(courseId: string, jobId: string): Promise<Course>;
   exportLedger(): Promise<string | null>;

@@ -48,7 +48,7 @@ export function ProductionHistory({
       [...batches].reverse().find((b) => {
         const p = b.pages.find((p) => p.slide.id === slide.id);
         return (
-          p && slideFingerprint({ ...course, ...b.settings }, p.slide) === slideFingerprint(course, slide)
+          p && slideFingerprint(batchCourse(course, b), p.slide) === slideFingerprint(course, slide)
         );
       });
     const record = existing?.pages.find((p) => p.slide.id === slide.id);

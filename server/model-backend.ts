@@ -1,10 +1,11 @@
-import type { GenerationInput, ModelEntry } from '../shared/types';
+import type { GenerationInput, ModelEntry, LocalModelLibrary } from '../shared/types';
 import type { ObjectStore } from './objects';
 import { CloudProviders, modelCatalog, type Provider } from './providers';
 
 export interface ModelPlugin extends Provider {
   models: ModelEntry[];
-  validate?(input: GenerationInput): void;
+  validate?(input: GenerationInput): void | Promise<void>;
+  library?(): Promise<LocalModelLibrary>;
   deleteVoice?(id: string): Promise<void>;
   retryInterrupted?: boolean;
   shutdown?(): Promise<void>;
@@ -33,7 +34,8 @@ export class ModelBackend implements Provider {
   }
 
   validate(input: GenerationInput) {
-    if (this.plugin && this.routes.get(input.model) === this.plugin) this.plugin.validate?.(input);
+    if (this.plugin && this.routes.get(input.model) === this.plugin) return this.plugin.validate?.(input);
+    if (input.weightId) throw new Error('所选服务不支持本地权重文件');
   }
 
   canRetryInterrupted(model: string) {
