@@ -35,8 +35,21 @@ export class CloudClient {
   }
   private token(): string {
     const encrypted = this.store.secret(`session:${this.store.settings().cloudUrl}`);
-    if (!encrypted || !safeStorage.isEncryptionAvailable()) throw new Error('请先在设置中登录云服务');
+    if (!encrypted) throw this.signInRequired();
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全凭据存储不可用');
     return safeStorage.decryptString(Buffer.from(encrypted, 'base64'));
+  }
+  private signInRequired() {
+    this.accountValue = undefined;
+    return new Error(this.store.localModels.length
+      ? '请先登录模型服务器。可在生成窗口或「设置与连接」中登录。'
+      : '请先在设置中登录云服务');
+  }
+  async checkSession() {
+    const base = this.store.settings().cloudUrl;
+    const account = await this.request<Account>('/me');
+    if (base !== this.store.settings().cloudUrl) throw new Error('服务地址已变更，请重新提交。');
+    this.accountValue = account;
   }
   async request<T>(route: string, body?: unknown, method?: string): Promise<T> {
     const base = this.store.settings().cloudUrl;
@@ -55,6 +68,8 @@ export class CloudClient {
       redirect: 'error',
     });
     const result = (await response.json()) as any;
+    if (response.status === 401 && route === '/me' && base === this.store.settings().cloudUrl)
+      throw this.signInRequired();
     if (!response.ok)
       throw Object.assign(new Error(result.error ?? `云服务返回 ${response.status}`), { code: result.code });
     return result;
@@ -73,7 +88,7 @@ export class CloudClient {
   }
   async restore() {
     try {
-      this.accountValue = await this.request<Account>('/me');
+      await this.checkSession();
     } catch {
       this.accountValue = undefined;
     }

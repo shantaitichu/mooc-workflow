@@ -17,6 +17,7 @@ import {
   sourceFrame,
 } from './actor-video';
 import { batchCourse, makeBatch, repairSlide } from '../shared/production-batches';
+import { estimateProduction } from '../shared/estimate';
 import { driverAperture } from '../shared/presenter-frame';
 import { mkdtempSync, rmSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -138,6 +139,16 @@ export class Production {
     if (!selected.length) throw new Error('请选择页面');
     const issues = validateCourse({ ...snapshot, slides: selected }, mode === 'audio');
     if (issues.length) throw new Error(issues.join('\n'));
+    // Only work that calls a model needs a session. Check it before writing the batch.
+    if (this.store.localModels.length && estimateProduction(snapshot, selected, mode).cloudJobs > 0) {
+      try {
+        await this.cloud.checkSession();
+      } catch (error) {
+        this.change();
+        throw error;
+      }
+      if (this.store.get(live.id).revision !== live.revision) throw new Error('课程已更新，请确认当前内容后重新提交。');
+    }
     const task: LocalTask = {
       id: randomUUID(),
       courseId: snapshot.id,

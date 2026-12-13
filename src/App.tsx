@@ -428,6 +428,7 @@ export default function App() {
   const estimate =
     productionCourse && productionPages && (dialog === 'generate' || dialog === 'retake')
       ? estimateProduction(productionCourse, productionPages, mode) : undefined;
+  const needsModelLogin = localPresenter && !state?.account && !!estimate?.cloudJobs;
   const generatedPages = course?.slides.filter((s) => slideStatus(course, s) === 'generated').length ?? 0;
   const artifact = course && slide ? currentArtifact(course, slide, 'composition') : undefined;
   const options = course && slide ? compositionFor(course, slide) : undefined;
@@ -2502,9 +2503,31 @@ export default function App() {
           {estimate.cloudJobs === 0 && (
             <p className="subtle-note">本次使用本地录音或已有素材，无需上传或调用模型。</p>
           )}
+          {needsModelLogin && (
+            <form id="model-login" onSubmit={event => {
+              event.preventDefault();
+              const fields = new FormData(event.currentTarget);
+              void act('登录模型服务器', async () => {
+                await api.login(String(fields.get('email')).trim(), String(fields.get('password')));
+                await refresh();
+              });
+            }}>
+              <p>请先登录模型服务器 {state.settings.cloudUrl}。登录后可在此确认生成。</p>
+              <div className="two-fields">
+                <Field label="邮箱">
+                  <input type="email" name="email" autoComplete="username" defaultValue={email} required />
+                </Field>
+                <Field label="密码">
+                  <input type="password" name="password" autoComplete="current-password" required />
+                </Field>
+              </div>
+            </form>
+          )}
           <div className="modal-actions">
             <Button onClick={() => setDialog(null)}>返回编辑</Button>
-            <Button
+            {needsModelLogin ? (
+              <button type="submit" form="model-login" className="button primary" disabled={!!busy}>登录模型服务器</button>
+            ) : <Button
               primary
               disabled={!!busy || !productionPages.length || !!missingVoice}
               onClick={() =>
@@ -2527,7 +2550,7 @@ export default function App() {
             >
               <Sparkles size={15} />
               {localPresenter ? '确认生成' : '确认预算并生成'}
-            </Button>
+            </Button>}
           </div>
         </Modal>
       )}
