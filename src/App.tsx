@@ -788,7 +788,7 @@ export default function App() {
                             </div>
                             <div className="slide-caption">
                               <strong>{s.title}</strong>
-                              <span className={`status-dot ${slideStatus(course, s)}`} />
+                              <span className="status-dot" data-status={slideStatus(course, s)} />
                             </div>
                             <small>{Object.values(outputLabels(course, s)).join(' · ')}</small>
                             <small>{statusLabels[slideStatus(course, s)]}</small>

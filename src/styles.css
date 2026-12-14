@@ -578,11 +578,11 @@ p {
   background: #c4cdd1;
   flex-shrink: 0;
 }
-.status-dot.generated {
+.status-dot[data-status='generated'] {
   background: #3d9c7c;
 }
-.status-dot.stale,
-.status-dot.empty {
+.status-dot[data-status='stale'],
+.status-dot[data-status='empty'] {
   background: #d2a85d;
 }
 .slide-panel-bottom {
