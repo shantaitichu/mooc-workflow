@@ -2,7 +2,7 @@ import { TimelineWorkspace } from './TimelineWorkspace';
 import { LocalModelSettings, useModelLibrary, weightName } from './LocalModelLibrary';
 import { CanvasSettings } from './CanvasSettings';
 import { MotionWorkspace } from './MotionWorkspace';
-import { presets, layoutNames } from '../shared/layout';
+import { applyLayout, builtinLayouts, detachLayout, layoutNames, selectedLayout } from '../shared/layout';
 import { estimateProduction } from '../shared/estimate';
 import { CloudTasks } from './CloudTasks';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -60,6 +60,7 @@ import type {
   VideoModel,
   WorkspaceState,
   Layout,
+  LayoutPreset,
   DesktopSettings,
   AssetKind,
   ModelEntry,
@@ -251,8 +252,8 @@ export default function App() {
   }, [state?.account?.id, state?.settings.cloudUrl]);
   useEffect(() => {
     setMarked([]);
-    setPresetName('');
   }, [course?.id]);
+  useEffect(() => setPresetName(''), [course?.id, selectedId]);
   useEffect(() => {
     let active = true;
     setVoiceList([]);
@@ -432,6 +433,47 @@ export default function App() {
   const generatedPages = course?.slides.filter((s) => slideStatus(course, s) === 'generated').length ?? 0;
   const artifact = course && slide ? currentArtifact(course, slide, 'composition') : undefined;
   const options = course && slide ? compositionFor(course, slide) : undefined;
+  const sharedLayout = state && course && slide ? selectedLayout(course, slide, state.layoutLibrary) : undefined;
+  const selectedLayoutId = sharedLayout?.id ?? (!slide?.layoutPresetId || Object.hasOwn(layoutNames, slide.layoutPresetId)
+    ? options?.layout : undefined);
+  const layoutButton = (preset: LayoutPreset) => (
+    <button
+      key={preset.id}
+      disabled={!!busy}
+      className={selectedLayoutId === preset.id ? 'selected' : ''}
+      onClick={() => {
+        setPresetName('');
+        update(c => applyLayout(c, c.slides.find(s => s.id === selectedId)!, preset));
+      }}
+    >
+      {preset.name}
+    </button>
+  );
+  function saveLayout(action: 'save' | 'copy' | 'delete') {
+    if (!course || !slide || !options) return;
+    if (action === 'copy' && !presetName.trim()) {
+      setToast('请输入新版式名称');
+      return;
+    }
+    if (action === 'delete' && (!sharedLayout || !window.confirm(
+      `从所有课程的共享版式中删除「${sharedLayout.name}」？已套用的页面会保留现有画面。`,
+    ))) return;
+    const id = action === 'copy' || !sharedLayout ? crypto.randomUUID() : sharedLayout.id;
+    const name = presetName.trim() || sharedLayout?.name || `${layoutNames[options.layout]}（自定义）`;
+    const draft = structuredClone(course);
+    if (action === 'delete') detachLayout(draft, id);
+    else applyLayout(draft, draft.slides.find(s => s.id === slide.id)!, { id, name, settings: options });
+    void act('保存版式', async () => {
+      const saved = await api.saveCourse(draft, { action: action === 'delete' ? 'delete' : 'save', id });
+      setCourse(saved);
+      courseRef.current = saved;
+      dirtyRef.current = false;
+      setDirty(false);
+      setPresetName('');
+      await refresh();
+      setToast(action === 'delete' ? '已删除共享版式。' : `「${name}」已保存，所有课程均可使用。`);
+    });
+  }
   const referenceTts = course?.speech.model === 'index-tts2';
   const voiceId = course && speechVoiceKey(course, course.speech.model);
   const activeAudition = audition && audition.course === course?.id && audition.voice === voiceId ? audition.asset : undefined;
@@ -1180,29 +1222,13 @@ export default function App() {
                       ) : tab === 'layout' ? (
                         <div className="inspector-content">
                           <h3>页面版式</h3>
-                          <div className="layout-options">
-                            {presets(course).map((p) => (
-                              <button
-                                key={p.id}
-                                className={
-                                  (slide.layoutPresetId ?? options!.layout) === p.id ? 'selected' : ''
-                                }
-                                onClick={() => {
-                                  setPresetName('');
-                                  update((c) => {
-                                    const current = c.slides.find((s) => s.id === selectedId)!;
-                                    c.layoutPresets ??= [];
-                                    if (!c.layoutPresets.some((entry) => entry.id === p.id))
-                                      c.layoutPresets.push(structuredClone(p));
-                                    current.layoutPresetId = p.id;
-                                    delete current.compositionOverride;
-                                  });
-                                }}
-                              >
-                                {p.name}
-                              </button>
-                            ))}
-                          </div>
+                          <div className="layout-options">{builtinLayouts.map(layoutButton)}</div>
+                          {state.layoutLibrary.length > 0 && (
+                            <>
+                              <h3>共享版式</h3>
+                              <div className="layout-options shared-layouts">{state.layoutLibrary.map(layoutButton)}</div>
+                            </>
+                          )}
                           <CanvasSettings
                             settings={options!}
                             hasDeck={!!slide.assetId && options!.layout !== 'presenter'}
@@ -1217,61 +1243,14 @@ export default function App() {
                             <input
                               maxLength={80}
                               value={presetName}
-                              placeholder={
-                                presets(course).find(
-                                  (p) => p.id === (slide.layoutPresetId ?? options!.layout),
-                                )?.name
-                              }
+                              placeholder={sharedLayout?.name ?? `${layoutNames[options!.layout]}（自定义）`}
                               onChange={(e) => setPresetName(e.target.value)}
                             />
                           </Field>
                           <div className="preset-actions">
-                            {['保存版式', '另存为新版式', '删除自定义'].map((label, i) => (
-                              <button
-                                key={label}
-                                disabled={
-                                  !!busy ||
-                                  (i === 2 && (!slide.layoutPresetId || slide.layoutPresetId in layoutNames))
-                                }
-                                onClick={() => {
-                                  const key = slide.layoutPresetId ?? options!.layout;
-                                  if (i === 1 && !presetName.trim()) {
-                                    setToast('请输入新版式名称');
-                                    return;
-                                  }
-                                  void act('保存版式', async () => {
-                                    const c = structuredClone(course);
-                                    const current = c.slides.find((s) => s.id === selectedId)!;
-                                    if (i === 2) {
-                                      for (const page of c.slides.filter((p) => p.layoutPresetId === key)) {
-                                        page.compositionOverride = compositionFor(c, page);
-                                        delete page.layoutPresetId;
-                                      }
-                                      c.layoutPresets = c.layoutPresets?.filter((p) => p.id !== key);
-                                    } else {
-                                      const id = i === 1 ? crypto.randomUUID() : key;
-                                      const name =
-                                        presetName.trim() || presets(c).find((p) => p.id === key)!.name;
-                                      c.layoutPresets = [
-                                        ...(c.layoutPresets ?? []).filter((p) => p.id !== id),
-                                        { id, name, settings: { ...options! } },
-                                      ];
-                                      current.layoutPresetId = id;
-                                      delete current.compositionOverride;
-                                    }
-                                    const saved = await api.saveCourse(c);
-                                    setCourse(saved);
-                                    courseRef.current = saved;
-                                    dirtyRef.current = false;
-                                    setDirty(false);
-                                    setPresetName('');
-                                    setToast('版式已保存到本课程。');
-                                  });
-                                }}
-                              >
-                                {label}
-                              </button>
-                            ))}
+                            <button disabled={!!busy} onClick={() => saveLayout('save')}>保存版式</button>
+                            <button disabled={!!busy} onClick={() => saveLayout('copy')}>另存为新版式</button>
+                            <button disabled={!!busy || !sharedLayout} onClick={() => saveLayout('delete')}>删除共享版式</button>
                           </div>
                           <Field label={'字幕底部留白 ' + (options!.subtitleBottom ?? 6.25) + '%'}>
                             <input

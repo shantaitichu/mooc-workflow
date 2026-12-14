@@ -12,6 +12,8 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { newCourse, fingerprint, withLocalPresenter } from '../shared/domain';
+import type { LayoutChange, LayoutPreset } from '../shared/types';
+import { importLayouts, updateLayoutLibrary } from '../shared/layout';
 import type { Course, Asset, AssetKind, DesktopSettings, LocalModelStatus, LocalTask, MediaInfo } from '../shared/types';
 
 // Discard retired profile-form data when reading older projects. Historical files stay on disk.
@@ -48,6 +50,11 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS remote_jobs(key TEXT PRIMARY KEY,job_id TEXT NOT NULL,input_hash TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS speakers(id TEXT NOT NULL,owner TEXT NOT NULL,name TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(id,owner));
     `);
+    // Seed once. A deleted shared preset can still be present in an old course snapshot.
+    if (this.secret('layout-library') === undefined) {
+      this.db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('layout-library',?)")
+        .run(JSON.stringify(importLayouts(this.list())));
+    }
     for (const task of this.tasks())
       if (task.status === 'running')
         this.setTask({
@@ -73,7 +80,10 @@ export class WorkspaceStore {
     this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(course.id, JSON.stringify(course));
     return course;
   }
-  save(incoming: Course, trusted = false): Course {
+  layoutLibrary(): LayoutPreset[] {
+    return JSON.parse(this.secret('layout-library') ?? '[]');
+  }
+  save(incoming: Course, trusted = false, layoutChange?: LayoutChange): Course {
     const current = this.get(incoming.id);
     if (incoming.revision !== current.revision)
       throw new Error('课程已在后台更新，请刷新后再保存；当前更改尚未写入。');
@@ -89,6 +99,10 @@ export class WorkspaceStore {
     course.updatedAt = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (layoutChange) {
+        const library = updateLayoutLibrary(this.layoutLibrary(), course, layoutChange);
+        this.setSecret('layout-library', JSON.stringify(library));
+      }
       this.db
         .prepare('INSERT OR IGNORE INTO versions(course_id,revision,data) VALUES(?,?,?)')
         .run(current.id, current.revision, JSON.stringify({ ...current, batches: undefined }));
@@ -385,7 +399,16 @@ export class WorkspaceStore {
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, bytes);
     }
-    this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(course.id, JSON.stringify(course));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const library = importLayouts([course], this.layoutLibrary());
+      this.setSecret('layout-library', JSON.stringify(library));
+      this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(course.id, JSON.stringify(course));
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
     return course;
   }
   close() {

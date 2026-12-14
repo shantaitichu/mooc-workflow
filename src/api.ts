@@ -1,5 +1,6 @@
 import type { DesktopAPI, WorkspaceState, Course } from '../shared/types';
 import { newCourse, newSlide, normalizeCourseTitle, updateNarration } from '../shared/domain';
+import { importLayouts, updateLayoutLibrary } from '../shared/layout';
 declare global {
   interface Window {
     mooc?: DesktopAPI;
@@ -11,7 +12,14 @@ const unsupported = async (): Promise<never> => {
 function previewAPI(): DesktopAPI {
   const read = (): WorkspaceState => {
     const stored = localStorage.getItem('mooc-preview');
-    if (stored) return JSON.parse(stored);
+    if (stored) {
+      const state: WorkspaceState = JSON.parse(stored);
+      if (!state.layoutLibrary) {
+        state.layoutLibrary = importLayouts(state.courses);
+        write(state);
+      }
+      return state;
+    }
     const course = newCourse('数字素养与人工智能基础');
     course.description = '示例工程 · 所有内容可编辑，尚未生成音视频';
     course.slides = [
@@ -34,6 +42,7 @@ function previewAPI(): DesktopAPI {
     }));
     const initial: WorkspaceState = {
       courses: [course],
+      layoutLibrary: [],
       tasks: [],
       settings: {
         cloudUrl: 'http://127.0.0.1:8787',
@@ -81,8 +90,9 @@ function previewAPI(): DesktopAPI {
       }
       return course;
     },
-    saveCourse: async (course) => {
+    saveCourse: async (course, change) => {
       const s = read();
+      if (change) s.layoutLibrary = updateLayoutLibrary(s.layoutLibrary, course, change);
       const updated = { ...course, revision: course.revision + 1, updatedAt: new Date().toISOString() };
       s.courses = s.courses.map((c) => (c.id === course.id ? updated : c));
       write(s);

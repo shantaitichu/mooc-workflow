@@ -1105,6 +1105,15 @@ p {
   border-color: #93bdad;
   background: #f2f9f5;
 }
+.shared-layouts {
+  max-height: 180px;
+  overflow-y: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.shared-layouts button {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .layout-icon {
   height: 35px;
   display: flex;

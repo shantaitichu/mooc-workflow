@@ -129,6 +129,7 @@ async function main() {
     },
     state: async () => ({
       courses: store.list(),
+      layoutLibrary: store.layoutLibrary(),
       settings: store.settings(),
       tasks: store.tasks(),
       capabilities: await capabilities(),
@@ -147,9 +148,10 @@ async function main() {
       changed();
       return renamed;
     },
-    saveCourse: (value: unknown) => {
+    saveCourse: (value: unknown, change?: unknown) => {
       const c = courseSchema.parse(value) as Course;
-      const saved = store.save(c);
+      const layout = z.object({ action: z.enum(['save', 'delete']), id: z.string().min(1).max(100) }).optional().parse(change);
+      const saved = store.save(c, false, layout);
       changed();
       return saved;
     },

@@ -1,6 +1,6 @@
-import type { CompositionSettings, Course, Layout } from './types';
+import type { CompositionSettings, Course, Layout, LayoutChange, LayoutPreset, Slide } from './types';
 import { presenterSize } from './presenter-frame';
-import { defaultComposition } from './domain';
+import { canonical, compositionFor, defaultComposition } from './domain';
 export const minDeckScale = 10;
 export const maxDeckScale = 200;
 
@@ -18,26 +18,94 @@ export const layoutNames: Record<Layout, string> = {
   slides: '纯课件配音',
   presenter: '人物＋背景',
 };
-export function presets(course: Course) {
-  const saved = course.layoutPresets ?? [];
-  const builtin = Object.entries(layoutNames).map(([id, name]) => ({
-    id,
-    name,
-    settings: {
-      ...defaultComposition,
-      layout: id as Layout,
-      presenterScale: id === 'split' ? 25 : id === 'pip' ? 18 : 33,
-      presenterX: id === 'presenter' ? 50 : 97,
-      presenterY: id === 'pip' ? 90 : 50,
-      deckScale: id === 'split' ? 69 : 100,
-      deckX: id === 'split' ? 8 : 50,
-      deckY: 50,
-    },
-  }));
-  return [
-    ...builtin.map((p) => saved.find((s) => s.id === p.id) ?? p),
-    ...saved.filter((s) => !(s.id in layoutNames)),
-  ];
+export const builtinLayouts: LayoutPreset[] = Object.entries(layoutNames).map(([id, name]) => ({
+  id,
+  name,
+  settings: {
+    ...defaultComposition,
+    layout: id as Layout,
+    presenterScale: id === 'split' ? 25 : id === 'pip' ? 18 : 33,
+    presenterX: id === 'presenter' ? 50 : 97,
+    presenterY: id === 'pip' ? 90 : 50,
+    deckScale: id === 'split' ? 69 : 100,
+    deckX: id === 'split' ? 8 : 50,
+    deckY: 50,
+  },
+}));
+
+// Older courses kept both selected factory layouts and user edits in the same array.
+export function importLayouts(courses: Course[], existing: LayoutPreset[] = []) {
+  const library = [...existing];
+  for (const course of courses) {
+    for (const preset of course.layoutPresets ?? []) {
+      const builtin = builtinLayouts.find(p => p.id === preset.id);
+      if (builtin && canonical(builtin) === canonical(preset)) continue;
+      const base = builtin?.name === preset.name ? `${preset.name} · ${course.title}`.slice(0, 80) : preset.name;
+      let name = base;
+      let number = 2;
+      let taken = library.find(p => p.name === name);
+      while (taken && canonical(taken.settings) !== canonical(preset.settings)) {
+        const suffix = `（${number++}）`;
+        name = base.slice(0, 80 - suffix.length) + suffix;
+        taken = library.find(p => p.name === name);
+      }
+      if (taken) continue;
+      const id = builtin || library.some(p => p.id === preset.id) ? crypto.randomUUID() : preset.id;
+      library.push({ ...structuredClone(preset), id, name });
+    }
+  }
+  return library;
+}
+
+export function updateLayoutLibrary(library: LayoutPreset[], course: Course, change: LayoutChange) {
+  if (Object.hasOwn(layoutNames, change.id)) throw new Error('请将内置版式另存为自定义版式。');
+  const others = library.filter(p => p.id !== change.id);
+  if (change.action === 'delete') return others;
+  const preset = course.layoutPresets?.find(p => p.id === change.id);
+  if (!preset) throw new Error('找不到要保存的版式。');
+  if (others.some(p => p.name === preset.name)) throw new Error('已有同名共享版式，请换一个名称。');
+  return [...others, structuredClone(preset)];
+}
+
+export function detachLayout(course: Course, id: string) {
+  for (const page of course.slides) {
+    if (page.layoutPresetId !== id) continue;
+    page.compositionOverride = compositionFor(course, page);
+    delete page.layoutPresetId;
+  }
+  course.layoutPresets = course.layoutPresets?.filter(p => p.id !== id);
+}
+
+function courseLayout(course: Course, preset: LayoutPreset) {
+  const snapshot = structuredClone(preset);
+  // A logo is a course asset, so a foreign asset ID must never reach the renderer.
+  const logo = snapshot.settings.logoAssetId;
+  if (logo && !course.assets.some(asset => asset.id === logo)) delete snapshot.settings.logoAssetId;
+  // Older presets omit optional defaults. An unrelated course can override those defaults.
+  const settings = snapshot.settings;
+  const split = settings.layout === 'split';
+  if (course.composition.deckScale !== undefined) settings.deckScale ??= split ? 69 : 100;
+  if (course.composition.deckX !== undefined) settings.deckX ??= split ? 8 : 50;
+  if (course.composition.deckY !== undefined) settings.deckY ??= 50;
+  if (course.composition.subtitleBottom !== undefined) settings.subtitleBottom ??= 6.25;
+  return snapshot;
+}
+
+export function selectedLayout(course: Course, page: Slide, library: LayoutPreset[]) {
+  const saved = course.layoutPresets?.find(p => p.id === page.layoutPresetId);
+  const shared = library.find(p => p.id === page.layoutPresetId);
+  if (shared && saved && canonical(courseLayout(course, shared)) === canonical(courseLayout(course, saved))) return shared;
+}
+
+export function applyLayout(course: Course, page: Slide, preset: LayoutPreset) {
+  const snapshot = courseLayout(course, preset);
+  const previous = course.layoutPresets?.find(p => p.id === preset.id);
+  if (!previous || canonical(previous) !== canonical(snapshot)) {
+    if (previous) detachLayout(course, preset.id);
+    (course.layoutPresets ??= []).push(snapshot);
+  }
+  page.layoutPresetId = snapshot.id;
+  delete page.compositionOverride;
 }
 export function geometry(o: CompositionSettings) {
   const box = (w: number, h: number, x: number, y: number) => ({

@@ -56,6 +56,15 @@ export interface CompositionSettings {
   backgroundColor: string;
   logoAssetId?: string;
 }
+export interface LayoutPreset {
+  id: string;
+  name: string;
+  settings: CompositionSettings;
+}
+export interface LayoutChange {
+  action: 'save' | 'delete';
+  id: string;
+}
 export interface Segment {
   id: string;
   text: string;
@@ -173,7 +182,7 @@ export interface Course {
   updatedAt: string;
   speech: SpeechSettings;
   composition: CompositionSettings;
-  layoutPresets?: { id: string; name: string; settings: CompositionSettings }[];
+  layoutPresets?: LayoutPreset[];
   slides: Slide[];
   speaker: SpeakerProfile;
   assets: Asset[];
@@ -283,6 +292,7 @@ export interface LocalTask {
 }
 export interface WorkspaceState {
   courses: Course[];
+  layoutLibrary: LayoutPreset[];
   settings: DesktopSettings;
   tasks: LocalTask[];
   capabilities: Capabilities;
@@ -319,7 +329,7 @@ export interface DesktopAPI {
   previewColor(x: number, y: number): Promise<string>;
   createCourse(title: string): Promise<Course>;
   renameCourse(id: string, title: string): Promise<Course>;
-  saveCourse(course: Course): Promise<Course>;
+  saveCourse(course: Course, layoutChange?: LayoutChange): Promise<Course>;
   history(courseId: string): Promise<Course[]>;
   restoreVersion(courseId: string, revision: number): Promise<Course>;
   speakerLibrary(): Promise<Array<{ id: string; name: string }>>;
