@@ -72,6 +72,7 @@ async function main() {
   async function capabilities(): Promise<Capabilities> {
     const settings = store.settings();
     return {
+      mediaVersion: process.env.MOOC_MEDIA_VERSION,
       ffmpeg: Boolean(await findTool('ffmpeg', settings.ffmpegPath)),
       ffprobe: Boolean(await findTool('ffprobe', settings.ffprobePath)),
       powerpoint: existsSync('C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE'),

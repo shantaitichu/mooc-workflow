@@ -1,3 +1,4 @@
+import { faceTrack, maskSize } from './face-track';
 import type { MotionPlacement } from '../shared/presenter-frame';
 import { motionCutSpec } from '../shared/motion-track';
 import path from 'node:path';
@@ -27,7 +28,7 @@ export const alphaEncode = [
 // Some FFmpeg builds omit the last frame's duration after trim/setpts or alphamerge.
 // Concat then puts the next clip on the previous clip's last timestamp. Set the
 // encoder clock explicitly, only for generated tracks already sampled at 25 fps.
-const trackEncode = ['-r:v', '25', '-fps_mode:v', 'cfr', ...alphaEncode];
+export const trackEncode = ['-r:v', '25', '-fps_mode:v', 'cfr', ...alphaEncode];
 // All WebM assets produced by the workbench use VP9. Its native FFmpeg decoder discards the auxiliary alpha stream.
 export function actorInput(file: string, codec?: string) {
   const videoCodec = codec ?? (path.extname(file).toLowerCase() === '.webm' ? 'vp9' : '');
@@ -164,16 +165,41 @@ export async function restoreDriverAlpha(
   output: string,
   signal: AbortSignal,
 ) {
-  const filter = [
-    '[0:v]fps=25,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=0.2[color]',
-    '[1:v]' + nativeTrack + ',alphaextract,setpts=PTS-STARTPTS[mask]',
-    '[color][mask]alphamerge=shortest=1,format=gbrap,unpremultiply=inplace=1,format=yuva420p[out]',
-  ].join(';');
-  await run(ffmpeg, [
-    '-y', '-v', 'error', '-i', video, ...(mask.loop ? ['-stream_loop', '-1'] : []),
-    ...actorInput(mask.file, mask.codec), '-filter_complex', filter, '-map', '[out]',
-    '-frames:v', String(Math.max(1, Math.round(durationMs / 40))), ...trackEncode, output,
-  ], { timeoutMs: 900000, signal });
+  const frames=Math.max(1, Math.round(durationMs / 40));
+  const folder=mkdtempSync(path.join(tmpdir(),'mooc-face-'));
+  const matte=path.join(folder,'mouth.gray');
+  try {
+    const tracked=await faceTrack(video,frames,matte,signal);
+    // The source provides both the straight body colour and the exact alpha plane.
+    // Maskedmerge needs the same weights on Y, U and V (plain gray conversion would supply U=V=128).
+    // The framesync filters consume look-ahead at EOF. Supply a tail on all
+    // branches and stop exactly at the validated source frame count below.
+    const filter = [
+      '[0:v]fps=25,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=8,format=yuv420p[color]',
+      '[1:v]' + (mask.loop ? nativeTrack : 'settb=1/25,setpts=N,format=yuva420p,setsar=1') +
+        ',setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=8,split=2[base][matte]',
+      '[base]format=yuv420p[body]',
+      '[matte]alphaextract,split=2[mask][inside]',
+      '[inside]lut=y=if(lt(val\\,248)\\,0\\,255),erosion,erosion,boxblur=2:1[core]',
+      ...(tracked ? [
+        '[2:v]tpad=stop_mode=clone:stop=8[regions]',
+        '[regions][core]scale2ref=flags=bilinear[face][opaque]',
+        '[opaque][face]blend=all_mode=darken[weight]',
+      ] : ['[core]null[weight]']),
+      '[weight]mergeplanes=0x000000:yuv444p,format=yuv420p[weights]',
+      '[body][color][weights]maskedmerge[merged]',
+      '[merged][mask]alphamerge=shortest=1,format=yuva420p[out]',
+    ].join(';');
+    await run(ffmpeg, [
+      '-nostdin','-y', '-v', 'error','-filter_complex_threads','1', '-i', video, ...(mask.loop ? ['-stream_loop', '-1'] : []),
+      ...actorInput(mask.file, mask.codec),
+      ...(tracked?['-f','rawvideo','-pixel_format','gray','-video_size',maskSize+'x'+maskSize,'-framerate','25','-i',matte]:[]),
+      '-filter_complex', filter, '-map', '[out]',
+      '-frames:v', String(frames), ...trackEncode, output,
+    ], { timeoutMs: 900000, signal });
+  } finally {
+    rmSync(folder, {recursive:true,force:true});
+  }
   if (!await hasMatte(ffmpeg, output, durationMs, 'vp9', mask.sampleMs))
     throw new Error('HeyGem 成片未保留参考人物的透明通道，请核查参考视频。');
 }

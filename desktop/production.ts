@@ -1,3 +1,8 @@
+import { checkTrack } from './media-check';
+import { lipCheckpoint } from './render-cache';
+import { preflight } from './preflight';
+import { fileDigest } from '../shared/media-tools';
+import { frameMs, maxFrameDrift } from '../shared/media-time';
 import { getMotionPlacement } from './motion-placement';
 import { prepareMotionJoin } from './motion-join';
 import { prepareJoin } from './page-join';
@@ -77,6 +82,7 @@ function waitForSharedMotion<T>(work: Promise<T>, signal: AbortSignal): Promise<
 }
 
 export class Production {
+  private checked = new WeakMap<Course, Map<string,string>>();
   private batchIds = new WeakMap<Course, string>();
   private speechReferences = new WeakMap<Course, { asset: string; scope: string; expires: number }>();
   private cutting = new Map<string, { selectionKey: string; result: Promise<Course> }>();
@@ -177,9 +183,14 @@ export class Production {
     this.store.setTask(task);
     this.change();
     const budget = this.store.localModels.length ? 0 : request.budgetMicros;
-    void this.execute(snapshot, selected, task, budget, controller.signal, mode).finally(() =>
-      this.active.delete(task.id),
-    );
+    void this.execute(snapshot, selected, task, budget, controller.signal, mode)
+      .catch((error) => {
+        task.status = controller.signal.aborted ? 'cancelled' : 'failed';
+        task.message = '制作中断，已保存的素材可以继续使用。' + (error instanceof Error ? error.message : String(error));
+        this.store.setTask(task);
+        this.change();
+      })
+      .finally(() => this.active.delete(task.id));
     return task.id;
   }
   private async execute(
@@ -312,6 +323,10 @@ export class Production {
     progress: (message: string) => void,
     mode: ProductionMode = 'full',
   ) {
+    progress('检查本页素材、磁盘和媒体工具');
+    const checked = this.checked.get(course) ?? new Map<string,string>();
+    this.checked.set(course,checked);
+    const probeTool = await preflight(this.store,course,slide,mode,checked,signal);
     const fp = slideFingerprint(course, slide);
     const dir = path.join(this.store.courseRoot(course.id), 'renders', fp);
     mkdirSync(dir, { recursive: true });
@@ -425,11 +440,19 @@ export class Production {
     }
     const voiceTrack = narration ? this.store.assetPath(course.id, narration.assetId) : path.join(dir, 'narration.wav');
     if (narration) {
-      cursor = narration.durationMs;
+      const voiceInfo = await probe(voiceTrack,probeTool);
+      if (!voiceInfo.hasAudio || !voiceInfo.durationMs || Math.abs(voiceInfo.durationMs-narration.durationMs)>frameMs*maxFrameDrift)
+        throw new Error('整页配音与保存记录不一致，请单独重做本页配音。');
+      cursor = voiceInfo.durationMs;
       const durations = narrationDurations(course, slide, cursor);
       segments.forEach((s,i) => captionParts.push({text: s.caption, durationMs: durations[i]}));
     } else {
-      await this.media.concatAudio(audioFiles, voiceTrack, 0, signal);
+      const merged = await this.media.concatAudio(audioFiles, voiceTrack, 0, signal);
+      if (Math.abs(merged.durationMs! - cursor) > frameMs * maxFrameDrift)
+        throw new Error('逐句配音与整页口播时长不一致，请检查分段录音。');
+      cursor = merged.durationMs!;
+      const durations = narrationDurations(course,slide,cursor);
+      captionParts.forEach((part,i) => {part.durationMs = durations[i];});
       this.addArtifact(course, slide, 'audio', voiceTrack, cursor, '整页口播');
     }
     if (mode === 'audio') return;
@@ -447,103 +470,125 @@ export class Production {
         let videoAssetId: string | undefined;
         let driverFrame: ReturnType<typeof sourceFrame> | undefined;
         let alphaSource: Parameters<typeof restoreDriverAlpha>[2] | undefined;
-        if (lipSync) {
-          const idle = this.idle(course, model === 'heygem-local');
-          driverFrame = await this.frame(course.id, idle);
-          const ffmpeg = await this.media.ffmpeg();
-          let idlePath = this.store.assetPath(course.id, idle.id);
-          let idleDuration = idle.info.durationMs ?? 0, idleCodec = idle.info.videoCodec;
-          let transparent = idle.info.transparent;
-          if (idle.kind === 'image') {
-            const still = await photoDriver(ffmpeg, idlePath, driverFrame, path.join(dir, 'portrait-driver.webm'), signal);
-            driverFrame = still.frame;
-            idlePath = still.file;
-            idleDuration = still.durationMs;
-            idleCodec = 'vp9';
-            transparent = still.transparent;
-          }
-          if (motion && (!readyMotion(course, motion) || !motion.reviewed))
-            throw new Error('请重新生成并验收衔接动作。');
-          const track = resolveTrack(course, slide, cursor);
-          if (track.some((t) => !readyMotion(course, t.motion)))
-            throw new Error('本页有未经待机衔接处理的旧动作。');
-          const clips: Parameters<typeof actorTrack>[4] = [];
-          for (const [index, entry] of track.entries()) {
-            signal.throwIfAborted();
-            progress('准备动作衔接 ' + (index + 1) + '/' + track.length + ' · ' + entry.motion.name);
-            const joined = await waitForSharedMotion(
-              prepareMotionJoin(this.store, course.id, idle, entry.motion, entry.asset, motionJoinTiming(entry), ffmpeg, idlePath),
-              signal,
-            );
-            signal.throwIfAborted();
-            // The cached occurrence already spans the clipped source on the idle canvas at 25 fps.
-            clips.push({ file: joined.file, startMs: entry.startMs, durationMs: entry.durationMs });
-          }
-          if (motion) {
-            const asset = course.assets.find((a) => a.id === motion.assetId)!;
-            const len = asset.info.durationMs!;
-            const position = motion.origin === 'local' && idle.kind === 'video'
-              ? { placement: await getMotionPlacement(this.store, course.id, idle, asset, ffmpeg) }
-              : { crop: driverAperture(driverFrame, await this.frame(course.id, asset)) };
-            for (let at = 0; at < cursor; at += len) {
-              clips.push({
-                file: this.store.assetPath(course.id, motion.assetId),
-                codec: asset.info.videoCodec,
-                startMs: at,
-                durationMs: Math.min(len, cursor - at),
-                sourceMs: len,
-                inMs: 0,
-                ...position,
-              });
-              if (!motion.loopable) break;
+        const output = path.join(dir, slide.id + '.mp4');
+        const checkpoint = model === 'heygem-local' ? lipCheckpoint(
+          output, this.store.assetPath(course.id, this.idle(course, true).id),
+          fingerprint({
+            video: slideFingerprint(course,slide,'video'), audio: fileDigest(voiceTrack), cursor,
+            server:this.store.settings().cloudUrl, user:this.cloud.account?.id, version:1,
+          }),
+        ) : undefined;
+        const saved = checkpoint?.load();
+        let jobId: string;
+        if (saved) {
+          progress('复用已校验的本地口型结果');
+          driverFrame = saved.frame;
+          alphaSource = saved.mask;
+          jobId = saved.jobId;
+        } else {
+          if (lipSync) {
+            const idle = this.idle(course, model === 'heygem-local');
+            driverFrame = await this.frame(course.id, idle);
+            const ffmpeg = await this.media.ffmpeg();
+            let idlePath = this.store.assetPath(course.id, idle.id);
+            let idleDuration = idle.info.durationMs ?? 0, idleCodec = idle.info.videoCodec;
+            let transparent = idle.info.transparent;
+            if (idle.kind === 'image') {
+              const still = await photoDriver(ffmpeg, idlePath, driverFrame, path.join(dir, 'portrait-driver.webm'), signal);
+              driverFrame = still.frame;
+              idlePath = still.file;
+              idleDuration = still.durationMs;
+              idleCodec = 'vp9';
+              transparent = still.transparent;
             }
-          }
-          const driver = path.join(dir, 'performer.webm'),
-            upload = path.join(dir, 'performer-input.mp4');
-          if (clips.length) {
-            await actorTrack(
-              ffmpeg,
-              idlePath,
-              idleDuration,
-              driverFrame,
-              clips,
-              cursor,
-              driver,
-              signal,
-              idleCodec,
-            );
-            await matteInput(ffmpeg, driver, upload, undefined, undefined, signal);
-            alphaSource = { file: driver, codec: 'vp9', loop: false, sampleMs: clips[0].startMs + clips[0].durationMs / 2 };
-          } else {
-            await matteInput(ffmpeg, idlePath, upload, idleCodec, cursor, signal);
-            if (transparent) alphaSource = { file: idlePath, codec: idleCodec, loop: true };
-          }
-          videoAssetId = await this.cloud.upload(upload, '人物视频');
-        } else if (!course.speaker.imageAssetId) throw new Error('图片驱动需要讲师照片');
-        const audioId = await this.cloud.upload(voiceTrack, '口播音频');
-        const job = await this.cloud.generate(
-          {
-            kind: lipSync ? 'lipsync' : 'avatar',
-            model,
-            weightId: model === 'heygem-local' ? course.localWeights?.['heygem-local'] : undefined,
-            audioAssetId: audioId,
-            videoAssetId,
-            imageAssetId:
-              model === 'omnihuman-1.5'
-                ? await this.cloud.upload(this.store.assetPath(course.id, course.speaker.imageAssetId!))
-                : undefined,
-            durationMs: cursor,
-            loop: motion?.loopable ?? false,
-            fingerprint: driverFrame
-              ? fingerprint({ page: slideFingerprint(course, slide, 'video'), driverFrame, native: 1 })
-              : slideFingerprint(course, slide, 'video'),
-          },
-          remaining,
-          signal,
-          progress,
-        );
-        const output = path.join(dir, `${slide.id}.mp4`);
-        await this.cloud.download(job.outputAssetId!, output);
+            if (motion && (!readyMotion(course, motion) || !motion.reviewed))
+              throw new Error('请重新生成并验收衔接动作。');
+            const track = resolveTrack(course, slide, cursor);
+            if (track.some((t) => !readyMotion(course, t.motion)))
+              throw new Error('本页有未经待机衔接处理的旧动作。');
+            const clips: Parameters<typeof actorTrack>[4] = [];
+            for (const [index, entry] of track.entries()) {
+              signal.throwIfAborted();
+              progress('准备动作衔接 ' + (index + 1) + '/' + track.length + ' · ' + entry.motion.name);
+              const joined = await waitForSharedMotion(
+                prepareMotionJoin(this.store, course.id, idle, entry.motion, entry.asset, motionJoinTiming(entry), ffmpeg, idlePath),
+                signal,
+              );
+              signal.throwIfAborted();
+              // The cached occurrence already spans the clipped source on the idle canvas at 25 fps.
+              clips.push({ file: joined.file, startMs: entry.startMs, durationMs: entry.durationMs });
+            }
+            if (motion) {
+              const asset = course.assets.find((a) => a.id === motion.assetId)!;
+              const len = asset.info.durationMs!;
+              const position = motion.origin === 'local' && idle.kind === 'video'
+                ? { placement: await getMotionPlacement(this.store, course.id, idle, asset, ffmpeg) }
+                : { crop: driverAperture(driverFrame, await this.frame(course.id, asset)) };
+              for (let at = 0; at < cursor; at += len) {
+                clips.push({
+                  file: this.store.assetPath(course.id, motion.assetId),
+                  codec: asset.info.videoCodec,
+                  startMs: at,
+                  durationMs: Math.min(len, cursor - at),
+                  sourceMs: len,
+                  inMs: 0,
+                  ...position,
+                });
+                if (!motion.loopable) break;
+              }
+            }
+            const driver = path.join(dir, 'performer.webm'),
+              upload = path.join(dir, 'performer-input.mp4');
+            if (clips.length) {
+              await actorTrack(
+                ffmpeg,
+                idlePath,
+                idleDuration,
+                driverFrame,
+                clips,
+                cursor,
+                driver,
+                signal,
+                idleCodec,
+              );
+              if(await checkTrack(ffmpeg,probeTool,driver,cursor,true,'人物动作轨',signal))
+                progress('已校正人物动作轨帧时间');
+              await matteInput(ffmpeg, driver, upload, undefined, undefined, signal);
+              alphaSource = { file: driver, codec: 'vp9', loop: false, sampleMs: clips[0].startMs + clips[0].durationMs / 2 };
+            } else {
+              await matteInput(ffmpeg, idlePath, upload, idleCodec, cursor, signal);
+              if (transparent) alphaSource = { file: idlePath, codec: idleCodec, loop: true };
+            }
+            if(model==='heygem-local')await checkTrack(ffmpeg,probeTool,upload,cursor,false,'人物输入',signal);
+            videoAssetId = await this.cloud.upload(upload, '人物视频');
+          } else if (!course.speaker.imageAssetId) throw new Error('图片驱动需要讲师照片');
+          const audioId = await this.cloud.upload(voiceTrack, '口播音频');
+          const job = await this.cloud.generate(
+            {
+              kind: lipSync ? 'lipsync' : 'avatar',
+              model,
+              weightId: model === 'heygem-local' ? course.localWeights?.['heygem-local'] : undefined,
+              audioAssetId: audioId,
+              videoAssetId,
+              imageAssetId:
+                model === 'omnihuman-1.5'
+                  ? await this.cloud.upload(this.store.assetPath(course.id, course.speaker.imageAssetId!))
+                  : undefined,
+              durationMs: cursor,
+              loop: motion?.loopable ?? false,
+              fingerprint: driverFrame
+                ? fingerprint({ page: slideFingerprint(course, slide, 'video'), driverFrame, native: 1 })
+                : slideFingerprint(course, slide, 'video'),
+            },
+            remaining,
+            signal,
+            progress,
+          );
+          jobId = job.id;
+          await this.cloud.download(job.outputAssetId!, output);
+          if (model === 'heygem-local')
+            await checkTrack(await this.media.ffmpeg(),probeTool,output,cursor,false,'HeyGem 口型结果',signal);
+        }
         const info = await probe(output, this.store.settings().ffprobePath);
         if (driverFrame && (info.width !== driverFrame.width || info.height !== driverFrame.height))
           throw new Error(
@@ -551,6 +596,7 @@ export class Production {
           );
         if (Math.abs((info.durationMs ?? 0) - cursor) > 200)
           throw new Error('人物视频与音频时长差超过 200ms，请核查上游产物');
+        if (!saved && driverFrame) checkpoint?.save(jobId,driverFrame,alphaSource);
         let actorFile = output;
         let actorInfo = info;
         if (model === 'heygem-local') {
@@ -558,6 +604,7 @@ export class Production {
             progress('从参考视频恢复人物透明通道');
             actorFile = path.join(dir, 'heygem-actor.webm');
             await restoreDriverAlpha(await this.media.ffmpeg(), output, alphaSource, cursor, actorFile, signal);
+            await checkTrack(await this.media.ffmpeg(),probeTool,actorFile,cursor,true,'人物透明视频',signal);
             actorInfo = { ...await probe(actorFile, this.store.settings().ffprobePath), transparent: true };
             if (Math.abs((actorInfo.durationMs ?? 0) - cursor) > 80)
               throw new Error(
@@ -566,7 +613,7 @@ export class Production {
           }
         } else {
           progress('为最终口型视频移除背景');
-          const actor = await this.matte(course.id, output, job.id, remaining, signal);
+          const actor = await this.matte(course.id, output, jobId, remaining, signal);
           actorFile = this.store.assetPath(course.id, actor.id);
           actorInfo = actor.info;
         }
@@ -578,7 +625,7 @@ export class Production {
           actorInfo.durationMs!,
           model,
           undefined,
-          job.id,
+          jobId,
           actorInfo,
         );
       }

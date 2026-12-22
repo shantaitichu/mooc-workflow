@@ -1,3 +1,4 @@
+import { pageDuration } from './media-time';
 import type { Course, Slide } from './types';
 import { compositionFor, currentArtifact, fingerprint } from './domain';
 import { geometry } from './layout';
@@ -41,7 +42,7 @@ export function pageJoin(course: Course, slide: Slide, next?: Slide) {
   const audio = currentArtifact(course, slide, 'audio');
   if (!audio || Math.abs(audio.durationMs - startMs) > 40) return;
   const end =
-    currentArtifact(course, slide, 'composition')?.durationMs ?? audio.durationMs + slide.pagePauseMs;
+    currentArtifact(course, slide, 'composition')?.durationMs ?? pageDuration(audio.durationMs + slide.pagePauseMs);
   const frames = Math.round((end - startMs) / 40);
   if (frames < 3 || frames > 250 || Math.abs(40 * frames - slide.pagePauseMs) > 80) return;
   const input = {

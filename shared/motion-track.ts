@@ -1,7 +1,8 @@
 import type { Course, MotionCut, Slide } from './types';
 import { matteCost } from './domain';
 
-export const frameMs = 40;
+import { frameMs } from './media-time';
+export { frameMs };
 export const snapMs = (ms: number) => Math.max(0, Math.round(ms / frameMs) * frameMs);
 
 export const lastMotionFrameMs = (durationMs: number) => Math.max(0, snapMs(durationMs) - frameMs);

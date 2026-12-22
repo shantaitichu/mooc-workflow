@@ -2,6 +2,9 @@ import path from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { frameMs, maxFrameDrift } from '../../../shared/media-time';
+import { checkTrack } from '../../../desktop/media-check';
+import { findTool } from '../../../desktop/process';
 import { probe } from '../../../desktop/media';
 import { run } from '../../../desktop/process';
 import type { GenerationInput } from '../../../shared/types';
@@ -184,6 +187,10 @@ export class LocalModels {
       const output = path.join(dir, 'result.mp4');
       await this.writeInput(userId, input.videoAssetId, video);
       await this.writeInput(userId, input.audioAssetId, audio);
+      const probeTool = await findTool('ffprobe', this.env.FFPROBE_PATH);
+      if (!probeTool || !input.durationMs) throw new Error('请检查 FFprobe 和本页配音时长。');
+      // Validate before loading any GPU models, including queued jobs from an older client.
+      await checkTrack(this.ffmpeg(),probeTool,video,input.durationMs,false,'HeyGem 驱动视频',new AbortController().signal);
       try {
         await indexTtsWorker.withHeyGem(() => run(this.env.HEYGEM_PYTHON!, [
           runner, 'heygem', '--root', this.env.HEYGEM_DIR!, '--video', video,
@@ -194,8 +201,8 @@ export class LocalModels {
       const info = await this.media(output, 'video');
       if (input.videoFrame && (info.width !== input.videoFrame.width || info.height !== input.videoFrame.height))
         throw new Error('HeyGem 产物尺寸与输入人物视频不一致');
-      if (Math.abs(info.durationMs! - (input.durationMs ?? 0)) > 200)
-        throw new Error('HeyGem 产物与配音时长差超过 200ms');
+      if (Math.abs(info.durationMs! - input.durationMs) > frameMs * maxFrameDrift)
+        throw new Error('HeyGem 输出与配音相差超过两帧，请检查口型模型输出。');
       return { bytes: await readFile(output), mime: 'video/mp4' };
     } finally {
       await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 300 });

@@ -1,3 +1,4 @@
+import { pageDuration } from './media-time';
 import type { Course, Slide, Segment } from './types';
 import {
   compositionFor,
@@ -111,7 +112,7 @@ export function editTimeline(course: Course): TimelinePage[] {
       cursor += duration;
     }
     const voiceEnd = cursor;
-    cursor = start + Math.max(40, finished?.durationMs ?? cursor - start + slide.pagePauseMs);
+    cursor = start + (finished?.durationMs ?? pageDuration(cursor - start + slide.pagePauseMs));
     return {
       id: slide.id,
       title: slide.title,

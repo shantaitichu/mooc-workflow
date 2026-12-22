@@ -1,3 +1,7 @@
+import { frameMs, fps, pageDuration, sampleRate, audioSamples, samplesPerFrame } from '../shared/media-time';
+import { checkOutput } from './media-check';
+import { randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import { pageJoin, type PageJoin } from '../shared/page-join';
 import { prepareJoin } from './page-join';
 import { editTimeline } from '../shared/edit-timeline';
@@ -54,56 +58,28 @@ export class MediaEngine {
     return tool;
   }
   async normalizeAudio(source: string, destination: string, signal?: AbortSignal, trailingPauseMs = 0) {
-    const raw = `${destination}.normalized.wav`;
-    await run(
-      await this.ffmpeg(),
-      [
-        '-y',
-        '-v',
-        'error',
-        '-i',
-        source,
-        '-vn',
-        '-af',
-        'aresample=48000,loudnorm=I=-18:TP=-1.5:LRA=7',
-        '-ar',
-        '48000',
-        '-ac',
-        '1',
-        '-c:a',
-        'pcm_s16le',
-        raw,
-      ],
-      { signal },
-    );
-    const info = await probe(raw, this.store.settings().ffprobePath);
-    const alignedDuration = (Math.ceil(((info.durationMs ?? 0) + trailingPauseMs) / 40) * 40) / 1000;
-    await run(
-      await this.ffmpeg(),
-      [
-        '-y',
-        '-v',
-        'error',
-        '-i',
-        raw,
-        '-af',
-        `apad,atrim=duration=${alignedDuration}`,
-        '-ar',
-        '48000',
-        '-ac',
-        '1',
-        '-c:a',
-        'pcm_s16le',
-        destination,
-      ],
-      { signal },
-    );
-    return probe(destination, this.store.settings().ffprobePath);
+    const filter = [
+      'aresample=' + sampleRate, 'loudnorm=I=-18:TP=-1.5:LRA=7', 'aresample=' + sampleRate,
+      'apad=pad_len=' + audioSamples(trailingPauseMs),
+      'asetnsamples=n=' + samplesPerFrame + ':p=1', 'asetpts=N/SR/TB',
+    ].join(',');
+    await run(await this.ffmpeg(), [
+      '-nostdin', '-y', '-v', 'error', '-xerror', '-i', source, '-map', '0:a:0',
+      '-af', filter, '-ar', String(sampleRate), '-ac', '1', '-c:a', 'pcm_s16le', destination,
+    ], {signal});
+    return this.checkAudio(destination);
+  }
+  private async checkAudio(file:string) {
+    const info = await probe(file, this.store.settings().ffprobePath);
+    if (!info.hasAudio || !info.durationMs || info.durationMs % frameMs || info.sampleRate !== sampleRate)
+      throw new Error('口播音频为空或没有按 48 kHz 对齐视频帧，请检查本页配音或录音。');
+    return info;
   }
   async concatAudio(files: string[], output: string, pauseMs = 0, signal?: AbortSignal): Promise<MediaInfo> {
     if (!files.length) throw new Error('没有可合成的音频');
     const args = files.flatMap((f) => ['-i', f]);
-    const inputs = files.map((_, i) => `[${i}:a]`).join('');
+    const inputs = files.map((_, i) => '['+i+':a:0]aresample='+sampleRate+',asetpts=N/SR/TB[a'+i+'];').join('')
+      + files.map((_, i) => '[a'+i+']').join('');
     await run(
       await this.ffmpeg(),
       [
@@ -112,7 +88,7 @@ export class MediaEngine {
         'error',
         ...args,
         '-filter_complex',
-        `${inputs}concat=n=${files.length}:v=0:a=1,apad=pad_dur=${pauseMs / 1000}[a]`,
+        inputs+'concat=n='+files.length+':v=0:a=1,apad=pad_len='+audioSamples(pauseMs)+',asetnsamples=n='+samplesPerFrame+':p=1,asetpts=N/SR/TB[a]',
         '-map',
         '[a]',
         '-ar',
@@ -125,44 +101,46 @@ export class MediaEngine {
       ],
       { signal },
     );
-    return probe(output, this.store.settings().ffprobePath);
+    return this.checkAudio(output);
   }
   async concatVideo(files: string[], output: string, signal?: AbortSignal) {
     if (!files.length) throw new Error('没有可合成的视频');
-    const list = path.join(path.dirname(output), `concat-${Date.now()}.txt`);
-    writeFileSync(
-      list,
-      files
-        .map((file) => `file '${path.resolve(file).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`)
-        .join('\n'),
-      'utf8',
-    );
-    await run(
-      await this.ffmpeg(),
-      [
-        '-y',
-        '-v',
-        'error',
-        '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        list,
-        '-map',
-        '0:v:0',
-        '-map',
-        '0:a:0?',
-        '-c',
-        'copy',
-        '-movflags',
-        '+faststart+use_metadata_tags',
-        '-metadata',
-        'comment=AI-generated digital presenter; Mooc Studio',
-        output,
-      ],
-      { timeoutMs: 3600000, signal },
-    );
+    const ff = await this.ffmpeg();
+    const probePath = await findTool('ffprobe', this.store.settings().ffprobePath);
+    if (!probePath) throw new Error('找不到 FFprobe。');
+    const scratch = mkdtempSync(path.join(path.dirname(output), '.mux-'));
+    const videos:string[] = [], audio:string[] = [];
+    let totalMs=0;
+    try {
+      // Decode each AAC track with its own priming metadata. Clip decoded samples
+      // at the actual page boundary, then encode the entire audio track only once.
+      for (const [i,file] of files.entries()) {
+        signal?.throwIfAborted();
+        const info=await probe(file,probePath);
+        const ms=info.durationMs ?? 0;
+        if (!ms || ms%frameMs) throw new Error('第 '+(i+1)+' 页成片没有对齐视频帧，请重新合成该页。');
+        await checkOutput(probePath,file,ms,signal);
+        videos.push("file '"+path.resolve(file).replace(/\\/g,'/').replace(/'/g,"'\\''")+"'\nduration "+(ms/1000).toFixed(3));
+        const wav=i+'.wav';
+        await run(ff,['-nostdin','-v','error','-xerror','-i',file,'-map','0:a:0',
+          '-af','aresample='+sampleRate+',apad,atrim=end_sample='+audioSamples(ms)+',asetpts=N/SR/TB',
+          '-c:a','pcm_s16le','-ac','2',path.join(scratch,wav)],{signal,timeoutMs:600000});
+        audio.push("file '"+wav+"'");
+        totalMs+=ms;
+      }
+      writeFileSync(path.join(scratch,'video.txt'),videos.join('\n'));
+      writeFileSync(path.join(scratch,'audio.txt'),audio.join('\n'));
+      const stage=path.join(scratch,'course.mp4');
+      await run(ff,['-nostdin','-v','error','-xerror','-copyts',
+        '-f','concat','-safe','0','-i','video.txt','-f','concat','-safe','1','-i','audio.txt',
+        '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-b:a','192k',
+        '-af','asetpts=N/SR/TB','-movflags','+faststart+use_metadata_tags',
+        '-metadata','comment=AI-generated digital presenter; Mooc Studio',stage],
+        {signal,cwd:scratch,timeoutMs:3600000});
+      await checkOutput(probePath,stage,totalMs,signal);
+      signal?.throwIfAborted();
+      renameSync(stage,output);
+    } finally { await rm(scratch,{recursive:true,force:true,maxRetries:3}); }
   }
   async baseFrame(course: Course, slide: Slide, output: string, transparent = false) {
     const options = compositionFor(course, slide);
@@ -228,7 +206,7 @@ export class MediaEngine {
     const duration = (audioInfo.durationMs ?? 0) / 1000;
     if (duration <= 0) throw new Error('音频时长为零');
     const background = course.assets.find((a) => a.id === slide.backgroundAssetId);
-    const total = Math.ceil(duration * 25) / 25;
+    const total = pageDuration(audioInfo.durationMs!) / 1000;
     const frame = path.join(dir, 'background.png');
     await this.baseFrame(course, slide, frame, background?.kind === 'video');
     const args: string[] = [
@@ -361,7 +339,9 @@ export class MediaEngine {
       '-t',
       String(total),
       '-r',
-      '25',
+      String(fps),
+      '-fps_mode:v',
+      'cfr',
       '-c:v',
       'libx264',
       '-preset',
@@ -384,8 +364,18 @@ export class MediaEngine {
       `comment=${JSON.stringify({ generated: true, provider: 'Mooc Studio', courseId: course.id, slideId: slide.id, sourceArtifacts: course.artifacts.filter((a) => a.slideId === slide.id).map((a) => a.id) })}`,
       output,
     );
-    await run(await this.ffmpeg(), args, { cwd: dir, signal, timeoutMs: 3600000 });
-    return probe(output, this.store.settings().ffprobePath);
+    const stage=path.join(dir,randomUUID()+'.mp4');
+    args[args.length-1]=stage;
+    try {
+      const tool = await findTool('ffprobe', this.store.settings().ffprobePath);
+      if (!tool) throw new Error('找不到 FFprobe。');
+      await run(await this.ffmpeg(), ['-nostdin','-xerror',...args], {cwd:dir,signal,timeoutMs:3600000});
+      await checkOutput(tool,stage,Math.round(total*1000),signal);
+      const info=await probe(stage,tool);
+      signal?.throwIfAborted();
+      renameSync(stage,output);
+      return info;
+    } finally { await rm(stage,{force:true}); }
   }
   pageSources(course: Course, slide: Slide) {
     const artifact = currentArtifact(course, slide, 'composition')!;
@@ -445,7 +435,7 @@ export class MediaEngine {
         videos.push(file);
         allCues.push(...cues.map((c) => ({ ...c, startMs: c.startMs + cursor, endMs: c.endMs + cursor })));
         chapters.push(`${clockText(cursor)}\t${index + 1}\t${slide.title}`);
-        cursor += artifact.durationMs;
+        cursor += (await probe(file,this.store.settings().ffprobePath)).durationMs!;
         if (options.perSlide) {
           const target = path.join(destination, 'pages');
           mkdirSync(target, { recursive: true });

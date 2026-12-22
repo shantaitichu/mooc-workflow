@@ -197,6 +197,7 @@ export interface DesktopSettings {
   exportDirectory: string;
 }
 export interface Capabilities {
+  mediaVersion?: string;
   localModels?: LocalModelStatus[];
   ffmpeg: boolean;
   ffprobe: boolean;

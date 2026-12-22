@@ -54,6 +54,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
   );
   app.get('/health', async () => ({
     ok: true, service: 'mooc-studio', revision: 11, version: '0.1.0', commit: env.MOOC_WORKSTATION_REVISION,
+    mediaVersion: env.MOOC_MEDIA_VERSION,
     localModels: backend.plugin?.models.map(({ id, name, available }) => ({ id, name, available })) ?? [],
   }));
   app.get('/model-library', async request => {

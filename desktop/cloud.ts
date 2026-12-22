@@ -167,7 +167,10 @@ export class CloudClient {
     let job: CloudJob | undefined;
     if (stored && !stored.startsWith('pending:')) {
       job = await this.request<CloudJob>(`/jobs/${stored}`);
-      if (['failed', 'cancelled'].includes(job.status)) {
+      const expiredLocal = job.status==='succeeded' && job.outputExpiresAt &&
+        Date.parse(job.outputExpiresAt)<=Date.now() && job.costMicros===0 &&
+        this.store.localModels.some(m=>m.id===input.model) && (input.kind==='speech'||input.kind==='lipsync');
+      if (expiredLocal || ['failed', 'cancelled'].includes(job.status)) {
         stored = undefined;
         job = undefined;
       }

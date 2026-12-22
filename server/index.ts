@@ -1,3 +1,4 @@
+import { pinnedTools } from '../shared/media-tools';
 import path from 'node:path';
 import { Database } from './database';
 import { bootstrap } from './auth';
@@ -10,6 +11,7 @@ try {
   process.loadEnvFile('.env');
 } catch {}
 const env = process.env;
+if (env.MOOC_WORKSTATION_REVISION) Object.assign(env, pinnedTools(process.cwd()));
 const directory = path.resolve(env.CLOUD_DATA_DIR ?? '.data/cloud');
 if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32)
   throw new Error('请设置至少 32 字符的 SESSION_SECRET。');

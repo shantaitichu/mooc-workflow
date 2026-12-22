@@ -6,6 +6,8 @@ Windows 数字人课程制作客户端。以 PPT 页面组织讲稿、配音、�
 
 多轨剪辑快捷键、跨页选择和任务计时说明见 [课程剪辑台与任务记录](docs/TIMELINE.md)。
 
+服务器媒体工具版本、口型合成和中断恢复见 [视频生成与恢复](docs/MEDIA.md)。
+
 ## 启动
 
 已有本地试用包时，可以直接打开 `win-unpacked` 文件夹中的「慕课工坊.exe」。从源码使用一键启动脚本时，请先按下文安装依赖和媒体工具，然后运行 `npm run package:dir` 和 `npm run build:server`。

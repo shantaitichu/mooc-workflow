@@ -144,6 +144,9 @@ def heygem(root, video, audio, output, weight):
     os.environ["PYTHONPATH"] = os.pathsep.join((str(root), str(root / "service")))
     os.environ["PYTHONIOENCODING"] = "utf-8"
     os.environ["PYTHONUTF8"] = "1"
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError('No CUDA GPUs are available')
     from cy_app import VideoProcessor
     processor = VideoProcessor()
     # A cold Windows worker can take more than the package's ten seconds to
@@ -190,13 +193,16 @@ def heygem(root, video, audio, output, weight):
     if abs(int(rotation)) % 180 == 90:
         width, height = height, width
     duration = float(media_info(audio)["format"]["duration"])
-    actual = float(media_info(generated)["format"]["duration"])
+    result = media_info(generated)
+    track = next(s for s in result["streams"] if s["codec_type"] == "video")
+    actual = float(track.get("duration") or result["format"]["duration"])
     if actual + 0.4 < duration or actual <= 0:
         raise RuntimeError(f"HeyGem rendered {actual:.2f}s for {duration:.2f}s of narration")
-    filters = f"scale={width}:{height}:flags=lanczos,setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=0.4"
+    # Use the voice as the clock and discard any timestamp offset of the model's container.
+    filters = f"setpts=PTS-STARTPTS,scale={width}:{height}:flags=lanczos,setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=0.4"
     subprocess.run([ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(generated), "-i", str(audio),
                     "-map", "0:v:0", "-map", "1:a:0", "-vf", filters, "-t", f"{duration:.6f}",
-                    "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-r:v", "25", "-fps_mode:v", "cfr", "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac",
                     "-movflags", "+faststart", str(output)], check=True)
 
 

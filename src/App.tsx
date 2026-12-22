@@ -2202,13 +2202,18 @@ export default function App() {
               <div className="settings-grid">
                 <section className="card">
                   <h2>本地处理工具</h2>
-                  <p className="subtle-note">不要求独立显卡。请选择你已安装的工具；原文件不会被覆盖。</p>
+                  <p className="subtle-note">
+                    {state.capabilities.mediaVersion
+                      ? '服务器已固定 FFmpeg 和 FFprobe 版本 ' + state.capabilities.mediaVersion + '，启动时会校验文件。'
+                      : '不要求独立显卡。请选择你已安装的工具，原文件不会被覆盖。'}
+                  </p>
                   {(['ffmpegPath', 'ffprobePath', 'sofficePath'] as const).map((field, i) => (
                     <Field
                       key={field}
                       label={['FFmpeg 可执行文件', 'FFprobe 可执行文件', 'LibreOffice（可选）'][i]}
                     >
                       <input
+                        readOnly={!!state.capabilities.mediaVersion && i < 2}
                         value={settings[field]}
                         onChange={(e) => setSettings({ ...settings, [field]: e.target.value })}
                         placeholder={

@@ -1,3 +1,4 @@
+import { fileDigest } from '../shared/media-tools';
 import { pageSize, recordTask } from '../shared/task-time';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -228,7 +229,11 @@ export class WorkspaceStore {
   ): Asset {
     if (!statSync(source).isFile()) throw new Error('请选择文件');
     const hash = createHash('sha256').update(readFileSync(source)).digest('hex');
-    const existing = this.get(courseId).assets.find((a) => a.sha256 === hash && a.kind === kind);
+    const existing = this.get(courseId).assets.find((a) => {
+      if (a.sha256 !== hash || a.kind !== kind) return false;
+      const stored = inside(this.courseRoot(courseId), a.relativePath);
+      return existsSync(stored) && fileDigest(stored) === hash;
+    });
     if (existing) {
       if (kind === 'video' && info.transparent && !existing.info.transparent) {
         this.mutate(courseId, (c) => {
@@ -271,6 +276,9 @@ export class WorkspaceStore {
       sofficePath: process.env.SOFFICE_PATH ?? '',
       exportDirectory: '',
       ...(row ? JSON.parse(row.value) : {}),
+      ...(process.env.MOOC_MEDIA_VERSION ? {
+        ffmpegPath: process.env.FFMPEG_PATH, ffprobePath: process.env.FFPROBE_PATH,
+      } : {}),
     };
   }
   saveSettings(settings: DesktopSettings) {

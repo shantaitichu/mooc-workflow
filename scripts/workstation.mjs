@@ -1,3 +1,4 @@
+import { pinTools, pinnedTools } from '../shared/media-tools.ts';
 import { createHash } from 'node:crypto';
 import { execFileSync, fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -22,9 +23,18 @@ const readActive = () => existsSync(manifest) ? JSON.parse(readFileSync(manifest
 const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
 const run = (cwd, args) => execFileSync(process.execPath, args, { cwd, stdio: 'inherit', windowsHide: true });
 
+function mediaTools() {
+  const existing = pinnedTools(root);
+  if (existing) return existing;
+  if (process.platform !== 'win32' || !existsSync('.env')) return;
+  const config = parseEnv(readFileSync('.env', 'utf8'));
+  if (config.FFMPEG_PATH && config.FFPROBE_PATH) return pinTools(root, config);
+}
+
 function build() {
+  const tools = mediaTools();
   const revision = head();
-  if (readActive()?.revision === revision) return;
+  if (readActive()?.revision === revision) return tools;
   const lock = path.join(builds, 'building.pid');
   try {
     writeFileSync(lock, String(process.pid), { flag: 'wx' });
@@ -77,6 +87,7 @@ function build() {
     }
     console.log('已构建服务器版本 ' + revision.slice(0, 12));
   } finally { rmSync(lock, { force: true }); }
+  return tools;
 }
 
 async function serve() {
@@ -102,7 +113,7 @@ async function serve() {
 }
 
 async function open() {
-  build();
+  const tools = build();
   const active = readActive();
   const config = parseEnv(readFileSync('.env', 'utf8'));
   const url = 'http://127.0.0.1:' + Number(process.env.PORT ?? config.PORT ?? 8787) + '/health';
@@ -134,9 +145,14 @@ async function open() {
   const env = { ...process.env };
   for (const key of Object.keys(config)) delete env[key];
   for (const key of ['FFMPEG_PATH', 'FFPROBE_PATH', 'SOFFICE_PATH']) if (config[key]) env[key] = config[key];
+  if (tools) Object.assign(env,tools);
   env.MOOC_DATA_DIR = process.env.MOOC_DATA_DIR || config.MOOC_DATA_DIR || path.resolve('.data/desktop');
   mkdirSync(env.MOOC_DATA_DIR, { recursive: true });
   const release = path.join(builds, active.folder);
+  if (config.HEYGEM_PYTHON) {
+    env.MOOC_FACE_PYTHON = config.HEYGEM_PYTHON;
+    env.MOOC_FACE_SCRIPT = path.join(release, 'scripts', 'face-track.py');
+  }
   const app = spawn(path.join(release, 'node_modules/electron/dist/electron.exe'), [release], {
     env, detached: true, stdio: 'ignore',
   });
@@ -145,6 +161,7 @@ async function open() {
 }
 
 switch (process.argv[2]) {
+  case 'pin-media': console.log('已固定媒体工具 ' + pinTools(root, parseEnv(readFileSync('.env','utf8'))).MOOC_MEDIA_VERSION); break;
   case 'build': build(); break;
   case 'serve': await serve(); break;
   case 'open': await open(); break;
