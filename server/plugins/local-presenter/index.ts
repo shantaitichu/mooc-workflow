@@ -17,6 +17,18 @@ export const heyGem = 'heygem-local';
 const maxOutputBytes = 256 * 1024 ** 2;
 const sampleRate = 24000;
 
+// The task record keeps just the first 500 characters. Python puts the cause last.
+export function heyGemError(error: Error) {
+  const lines = error.message.trim().split(/\r?\n/);
+  const cause = lines.reverse().find(line => /^[\w.]*Error: /.test(line));
+  if (!cause) return error;
+  if (/No CUDA GPUs are available|Found no NVIDIA driver|no CUDA-capable device|CUDA driver initialization failed/i.test(cause))
+    return new Error('HeyGem 无法生成口型，服务器未检测到可用的 NVIDIA 显卡（CUDA）。请在服务器运行 nvidia-smi 检查显卡和驱动。恢复后点击「重试 / 继续本页」可复用已有配音。');
+  if (/CUDA out of memory/i.test(cause))
+    return new Error('HeyGem 生成口型时显存不足。请等其他显卡任务结束，再点击「重试 / 继续本页」。');
+  return new Error('HeyGem 口型生成失败，' + cause);
+}
+
 export function localModelIssue(model: string, env: NodeJS.ProcessEnv): string | undefined {
   const prefix = model === indexTts ? 'INDEXTTS' : 'HEYGEM';
   if (env.S3_BUCKET) return '本地模型路线需要使用服务器磁盘存储素材。';
@@ -172,9 +184,13 @@ export class LocalModels {
       const output = path.join(dir, 'result.mp4');
       await this.writeInput(userId, input.videoAssetId, video);
       await this.writeInput(userId, input.audioAssetId, audio);
-      await indexTtsWorker.withHeyGem(() => run(this.env.HEYGEM_PYTHON!, [
-        runner, 'heygem', '--root', this.env.HEYGEM_DIR!, '--video', video,
-        '--audio', audio, '--output', output, ...(weight ? ['--weight', weight] : [])], { timeoutMs: 2 * 3600000 }));
+      try {
+        await indexTtsWorker.withHeyGem(() => run(this.env.HEYGEM_PYTHON!, [
+          runner, 'heygem', '--root', this.env.HEYGEM_DIR!, '--video', video,
+          '--audio', audio, '--output', output, ...(weight ? ['--weight', weight] : [])], { timeoutMs: 2 * 3600000 }));
+      } catch (error) {
+        throw error instanceof Error ? heyGemError(error) : error;
+      }
       const info = await this.media(output, 'video');
       if (input.videoFrame && (info.width !== input.videoFrame.width || info.height !== input.videoFrame.height))
         throw new Error('HeyGem 产物尺寸与输入人物视频不一致');

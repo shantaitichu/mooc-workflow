@@ -4,6 +4,7 @@ import { slideFingerprint } from '../shared/domain';
 import { estimateProduction } from '../shared/estimate';
 import type { Course, PageOperation, ProductionRequest, Slide } from '../shared/types';
 import { OpenMediaLocation } from './OpenMediaLocation';
+import { TaskFailure } from './TaskFailure';
 import { api } from './api';
 import './production-history.css';
 
@@ -164,9 +165,9 @@ export function ProductionHistory({
                 ))}
               </div>
               {record?.error && (
-                <p role="status" className="batch-error">
-                  {record.error}
-                </p>
+                <div role="status" className="batch-error task-failure">
+                  <TaskFailure message={record.error} />
+                </div>
               )}
             </div>
             <div className="batch-actions">

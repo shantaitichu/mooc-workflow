@@ -5,6 +5,7 @@ import { MotionWorkspace } from './MotionWorkspace';
 import { applyLayout, builtinLayouts, detachLayout, layoutNames, selectedLayout } from '../shared/layout';
 import { estimateProduction } from '../shared/estimate';
 import { CloudTasks } from './CloudTasks';
+import { TaskFailure } from './TaskFailure';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
@@ -2015,7 +2016,9 @@ export default function App() {
                         <div className="progress">
                           <i style={{ width: `${t.progress}%` }} />
                         </div>
-                        <pre>{t.message}</pre>
+                        {t.status === 'failed' ? (
+                          <div className="task-failure"><TaskFailure message={t.message} /></div>
+                        ) : <pre>{t.message}</pre>}
                         <div className="section-row">
                           <small className="muted">{new Date(t.createdAt).toLocaleString()}</small>
                           {t.status === 'running' ? (

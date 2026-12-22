@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import type { CloudJob, Course, LocalModelStatus } from '../shared/types';
 import { money } from '../shared/domain';
+import { TaskFailure } from './TaskFailure';
 
 export function CloudTasks({
   course,
@@ -85,7 +86,7 @@ export function CloudTasks({
                   }[job.status]
                 }{' '}
                 {!localPresenter && ' · ' + money(job.costMicros)}
-                {job.error && <p>{job.error}</p>}
+                {job.error && <div className="task-failure"><TaskFailure message={job.error} /></div>}
               </td>
               <td>
                 {job.outputExpiresAt

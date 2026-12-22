@@ -1401,7 +1401,19 @@ p {
   color: #98a6aa;
   margin-top: 10px;
 }
-.task pre {
+.task-failure {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.task-failure summary {
+  cursor: pointer;
+  color: var(--teal);
+}
+.task-failure pre,
+.task > pre,
+.task > .task-failure {
   white-space: pre-wrap;
   font: inherit;
   line-height: 1.9;
