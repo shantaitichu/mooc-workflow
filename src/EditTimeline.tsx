@@ -1,6 +1,10 @@
 import './edit-timeline.css';
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Undo2,
+  Redo2,
+  Magnet,
+  Crosshair,
   Clapperboard,
   Mic,
   Activity,
@@ -17,6 +21,11 @@ import {
 import { allowsActions, moveSentence, pageAt, reorderPage, type TimelinePage } from '../shared/edit-timeline';
 import { readyMotion } from '../shared/domain';
 import { lastMotionFrameMs, snapMs } from '../shared/motion-track';
+import { Paged } from './Pagination';
+import { useTimelineView } from './useTimelineView';
+import { useTrackHistory } from './useTrackHistory';
+import { useTrackDrag, type Clip, type DropPoint } from './useTrackDrag';
+import { cuePosition } from '../shared/timeline-view';
 import { FrameInput } from './MotionTrim';
 import type { Course } from '../shared/types';
 import { api } from './api';
@@ -27,8 +36,6 @@ export const timecode = (ms: number) => {
     .map((n) => String(n).padStart(2, '0'))
     .join(':');
 };
-type DragItem = { kind: 'page' | 'voice' | 'cue' | 'asset'; id: string; page?: string; offset?: number };
-const mime = 'application/x-mooc-edit';
 export function EditTimeline({
   course,
   pages,
@@ -47,33 +54,69 @@ export function EditTimeline({
   toggleWide: () => void;
 }) {
   const [local, setLocal] = useState(false),
-    [zoom, setZoom] = useState(1),
+    [magnet, setMagnet] = useState(true),
     [picked, setPicked] = useState(''),
     [notice, setNotice] = useState('');
-  const axis = useRef<HTMLDivElement>(null),
-    viewport = useRef<HTMLDivElement>(null);
-  const p = pages.find((p) => p.id === selectedId) ?? pages[0],
-    shown = local ? [p] : pages,
-    origin = local ? p.start : 0,
-    length = Math.max(40, local ? p.end - p.start : t.total),
-    lib = course.speaker.motions.filter((m) => m.reviewed && readyMotion(course, m));
-  const current = course.slides.find((s) => s.id === p.id)!;
+  const history = useTrackHistory(course, update);
+  const index = useMemo(() => new Map(pages.map((page, i) => [page.id, i])), [pages]);
+  const currentIndex = index.get(selectedId) ?? 0;
+  const p = pages[currentIndex],
+    current = course.slides[currentIndex];
+  const origin = local ? p.start : 0;
+  const length = Math.max(40, local ? p.end - p.start : t.total);
+  const view = useTimelineView(origin, length, t.time, t.playing, local ? p.id : course.id);
+  const { axis, viewport, zoom, maxZoom, changeZoom, point, start, end } = view;
+  const shown = useMemo(
+    () => (local ? [p] : pages.filter((page) => page.end >= start && page.start <= end)),
+    [local, p, pages, start, end],
+  );
+  const lib = useMemo(
+    () => course.speaker.motions.filter((m) => m.reviewed && readyMotion(course, m)),
+    [course],
+  );
+  const motions = useMemo(
+    () => new Map(course.speaker.motions.map((m) => [m.id, m])),
+    [course.speaker.motions],
+  );
   const selected = current.motionTrack?.find((c) => c.id === picked);
   const percent = (ms: number) => (100 * ms) / length + '%';
+  const clipWidth = (start: number, end: number) => ((end - start) * view.pixels) / length;
   function rect(start: number, end: number) {
     return { left: percent(start - origin), width: percent(end - start) };
   }
-  function point(x: number) {
-    const b = axis.current!.getBoundingClientRect();
-    return Math.min(
-      origin + length - 1,
-      Math.max(origin, origin + snapMs((length * (x - b.left)) / b.width)),
-    );
-  }
-  function drag(e: DragEvent, item: DragItem) {
-    t.stop();
-    e.dataTransfer.effectAllowed = item.kind === 'asset' ? 'copy' : 'move';
-    e.dataTransfer.setData(mime, JSON.stringify(item));
+  function locate(item: Clip, x: number, shift: boolean): DropPoint {
+    const ms = Math.max(origin, point(x) - (item.offset ?? 0));
+    const dest = pageAt(pages, ms)!;
+    const i = index.get(dest.id)!;
+    const slide = course.slides[i];
+    if (item.kind === 'page') {
+      const cut = ms < (dest.start + dest.end) / 2 ? i : i + 1;
+      return {
+        dest: dest.id,
+        before: pages[cut]?.id,
+        at: pages[cut]?.start ?? dest.end,
+        label: pages[cut] ? '插到第 ' + (cut + 1) + ' 页前' : '移至课末',
+      };
+    }
+    if (item.kind === 'voice') {
+      const before = dest.voices.find((v) => ms < (v.start + v.end) / 2);
+      return {
+        dest: dest.id,
+        before: before?.id,
+        at: before?.start ?? dest.voiceEnd,
+        label: '第 ' + (i + 1) + ' 页 · 插入口播',
+        error: slide.recordedAudioId || slide.keepBackgroundAudio ? '整段录音不能插入口播句子。' : undefined,
+      };
+    }
+    const pos = cuePosition(dest, ms, t.time, magnet && !shift ? (8 * length) / view.pixels : 0);
+    const error = !allowsActions(course, slide)
+      ? '此页无法叠加动作。'
+      : !pos.valid
+        ? '请移到口播结束前。'
+        : slide.motionTrack?.some((c) => c.id !== item.id && c.startMs === pos.at - dest.start)
+          ? '此帧已有动作。'
+          : undefined;
+    return { dest: dest.id, at: pos.at, label: pos.snapped ? '吸附' : '动作', anchor: pos.snapped, error };
   }
   function place(id: string, ms: number, originalPage?: string, cueId?: string) {
     const dest = pageAt(pages, ms);
@@ -95,7 +138,7 @@ export function EditTimeline({
     const key = cueId ?? crypto.randomUUID();
     const oldCue = course.slides.find((s) => s.id === originalPage)?.motionTrack?.find((c) => c.id === cueId);
     const anchorMs = oldCue ? oldCue.anchorMs : (lib.find((m) => m.id === id)?.anchorMs ?? 0);
-    update((c) => {
+    history.edit((c) => {
       const src = c.slides.find((s) => s.id === originalPage),
         target = c.slides.find((s) => s.id === dest.id)!;
       if (src) src.motionTrack = src.motionTrack?.filter((i) => i.id !== key);
@@ -108,75 +151,102 @@ export function EditTimeline({
     setNotice('');
     t.seek(dest.start + at);
   }
-  function drop(e: DragEvent, lane: 'page' | 'voice' | 'cue') {
-    e.preventDefault();
-    const raw = e.dataTransfer.getData(mime);
-    if (!raw) return;
-    let item: DragItem;
-    try {
-      item = JSON.parse(raw);
-    } catch {
+  function drop(item: Clip, target: DropPoint) {
+    if (target.error) {
+      setNotice(target.error);
       return;
     }
-    const ms = point(e.clientX),
-      dest = pageAt(pages, ms)!;
     setNotice('');
-    if (lane === 'page' && item.kind === 'page') {
-      const i = pages.indexOf(dest),
-        before = ms < (dest.start + dest.end) / 2 ? dest.id : pages[i + 1]?.id;
-      update((c) => reorderPage(c, item.id, before));
-      return;
-    }
-    if (lane === 'voice' && item.kind === 'voice' && item.page) {
-      const slide = course.slides.find((s) => s.id === dest.id)!;
-      if (slide.recordedAudioId || slide.keepBackgroundAudio) {
-        setNotice('整段录音绑定原声，不能插入口播句子。');
-        return;
-      }
-      const before = dest.voices.find((v) => ms < (v.start + v.end) / 2)?.id;
-      update((c) => moveSentence(c, item.page!, item.id, dest.id, before));
-      return;
-    }
-    if (lane === 'cue') {
-      if (item.kind === 'asset' && lib.some((m) => m.id === item.id)) place(item.id, ms);
-      if (item.kind === 'cue') {
-        const cue = course.slides.find((s) => s.id === item.page)?.motionTrack?.find((c) => c.id === item.id);
-        if (cue) place(cue.motionId, Math.max(origin, ms - (item.offset ?? 0)), item.page, item.id);
-      }
+    if (item.kind === 'page') history.edit((c) => reorderPage(c, item.id, target.before));
+    if (item.kind === 'voice' && item.page)
+      history.edit((c) => moveSentence(c, item.page!, item.id, target.dest, target.before));
+    if (item.kind === 'asset') place(item.id, target.at);
+    if (item.kind === 'cue') {
+      const cue = course.slides.find((s) => s.id === item.page)?.motionTrack?.find((c) => c.id === item.id);
+      if (cue) place(cue.motionId, target.at, item.page, item.id);
     }
   }
-  useEffect(() => {
-    const v = viewport.current;
-    if (!t.playing || !v) return;
-    const x = ((t.time - origin) / length) * v.scrollWidth;
-    if (x < v.scrollLeft || x > v.scrollLeft + v.clientWidth) v.scrollLeft = x - v.clientWidth * 0.15;
-  }, [t.time, t.playing, origin, length]);
+  const { start: drag, preview, suppressClick } = useTrackDrag(viewport, locate, drop, t.stop);
+  function step(direction: 'undo' | 'redo') {
+    t.stop();
+    setNotice('');
+    setPicked('');
+    history.step(direction);
+  }
+  function removeCue() {
+    if (!selected) return;
+    t.stop();
+    history.edit((c) => {
+      const s = c.slides[currentIndex];
+      s.motionTrack = s.motionTrack?.filter((m) => m.id !== selected.id);
+    });
+    setPicked('');
+    setNotice('');
+  }
+  const seekFrame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(seekFrame.current), []);
+  function scrub(x: number) {
+    cancelAnimationFrame(seekFrame.current);
+    const at = Math.min(length - 1, snapMs(point(x) - origin));
+    seekFrame.current = requestAnimationFrame(() => t.seek(origin + at));
+  }
   const activeVoice = p.voices.find((v) => v.start <= t.time && v.end > t.time);
-  const laneProps = (lane: 'page' | 'voice' | 'cue') => ({
-    onDragOver: (e: DragEvent) => e.preventDefault(),
-    onDrop: (e: DragEvent) => drop(e, lane),
-    onClick: (e: React.MouseEvent) => t.seek(point(e.clientX)),
-  });
+  function seekLane(e: React.MouseEvent) {
+    setPicked('');
+    setNotice('');
+    t.seek(origin + Math.min(length - 1, snapMs(point(e.clientX) - origin)));
+  }
   return (
     <section
       className="edit-console"
       tabIndex={0}
       aria-label="多轨剪辑工作台"
+      onDragStart={(event) => event.preventDefault()}
+      onClickCapture={(event) => {
+        if (suppressClick.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onKeyDown={(e) => {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+        if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) {
+          e.preventDefault();
+          step(e.shiftKey || e.key.toLowerCase() === 'y' ? 'redo' : 'undo');
+          return;
+        }
+        if (e.key === 'Delete' && selected) {
+          e.preventDefault();
+          removeCue();
+        }
+        if (e.key === 'Home') {
+          e.preventDefault();
+          t.seek(origin);
+        }
+        if (e.key === 'End') {
+          e.preventDefault();
+          t.seek(origin + length - 1);
+        }
         if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) {
           e.preventDefault();
           t.toggle();
         }
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
-          t.seek(t.time + (e.key === 'ArrowLeft' ? -40 : 40));
+          const jump = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1000 : 40);
+          if (e.altKey && selected) {
+            const at = Math.min(
+              lastMotionFrameMs(p.voiceEnd - p.start),
+              Math.max(0, selected.startMs + jump),
+            );
+            place(selected.motionId, p.start + at, p.id, selected.id);
+          } else t.seek(Math.max(origin, Math.min(origin + length - 1, t.time + jump)));
         }
       }}
     >
       <header className="edit-toolbar">
         <strong>多轨剪辑</strong>
-        <button aria-label="回到起点" onClick={() => t.seek(origin)}>
+        <button title="回到起点 Home" aria-label="回到起点" onClick={() => t.seek(origin)}>
           <SkipBack size={14} />
         </button>
         <button className="transport-toggle" aria-label="播放预览" title="同步播放或暂停" onClick={t.toggle}>
@@ -188,7 +258,31 @@ export function EditTimeline({
         <button aria-label={t.muted ? '开启声音' : '静音'} onClick={() => t.setMuted(!t.muted)}>
           {t.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
         </button>
+        <button
+          title="撤销剪辑 Ctrl+Z"
+          aria-label="撤销剪辑"
+          disabled={!history.valid.undo}
+          onClick={() => step('undo')}
+        >
+          <Undo2 size={14} />
+        </button>
+        <button
+          title="重做剪辑 Ctrl+Shift+Z"
+          aria-label="重做剪辑"
+          disabled={!history.valid.redo}
+          onClick={() => step('redo')}
+        >
+          <Redo2 size={14} />
+        </button>
         <div className="edit-view">
+          <button
+            aria-label="动作吸附"
+            aria-pressed={magnet}
+            title="吸附到句首和播放头，按 Shift 临时关闭"
+            onClick={() => setMagnet(!magnet)}
+          >
+            <Magnet size={14} />
+          </button>
           <select
             aria-label="时间轴范围"
             value={local ? 'page' : 'course'}
@@ -197,12 +291,34 @@ export function EditTimeline({
             <option value="course">全课</option>
             <option value="page">当前页</option>
           </select>
-          <button aria-label="缩小时间轴" disabled={zoom === 1} onClick={() => setZoom(zoom / 2)}>
+          <button
+            title="缩小时间轴"
+            aria-label="缩小时间轴"
+            disabled={zoom === 1}
+            onClick={() => changeZoom(zoom / 2)}
+          >
             <Minus size={13} />
           </button>
-          <small>{zoom}×</small>
-          <button aria-label="放大时间轴" disabled={zoom === 32} onClick={() => setZoom(zoom * 2)}>
+          <button className="zoom-reset" title="还原缩放" aria-label="还原缩放" onClick={() => changeZoom(1)}>
+            {zoom}×
+          </button>
+          <button
+            title="放大时间轴，也可按住 Ctrl 滚动鼠标滚轮"
+            aria-label="放大时间轴"
+            disabled={zoom === maxZoom}
+            onClick={() => changeZoom(zoom * 2)}
+          >
             <Plus size={13} />
+          </button>
+          <button
+            title="定位到播放头"
+            aria-label="定位到播放头"
+            onClick={() => {
+              const v = viewport.current!;
+              v.scrollLeft = ((t.time - origin) / length) * v.scrollWidth - v.clientWidth / 2;
+            }}
+          >
+            <Crosshair size={14} />
           </button>
           <button aria-label={wide ? '收起剪辑工作台' : '展开剪辑工作台'} onClick={toggleWide}>
             {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -233,75 +349,96 @@ export function EditTimeline({
               role="slider"
               tabIndex={0}
               aria-label="播放头"
-              aria-valuemin={0}
-              aria-valuemax={t.total}
+              aria-valuemin={origin}
+              aria-valuemax={origin + length}
               aria-valuenow={Math.round(t.time)}
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
-                t.seek(point(e.clientX));
+                scrub(e.clientX);
               }}
               onPointerMove={(e) => {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) t.seek(point(e.clientX));
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) scrub(e.clientX);
               }}
             >
-              {Array.from({ length: 4 * zoom + 1 }, (_, i) => (
-                <span key={i} style={{ left: (i / (4 * zoom)) * 100 + '%' }}>
-                  {timecode(origin + (i / (4 * zoom)) * length)}
+              {view.ticks.map((at) => (
+                <span key={at} style={{ left: percent(at - origin), width: percent(view.step) }}>
+                  {timecode(at)}
                 </span>
               ))}
             </div>
-            <div className="edit-lane video-lane" aria-label="视频主轨" {...laneProps('page')}>
+            <div className="edit-lane video-lane" aria-label="视频主轨" onClick={seekLane}>
               {shown.map((page) => (
                 <button
                   key={page.id}
                   className={page.id === selectedId ? 'active' : ''}
                   style={rect(page.start, page.end)}
-                  draggable={!local}
-                  onDragStart={(e) => drag(e, { kind: 'page', id: page.id })}
-                  title={'拖动调整页序 · ' + page.title}
+                  onPointerDown={(e) => {
+                    if (!local) drag(e, { kind: 'page', id: page.id });
+                  }}
+                  title={
+                    (local ? '' : '拖动调整页序 · ') +
+                    '第 ' +
+                    (index.get(page.id)! + 1) +
+                    ' 页 · ' +
+                    page.title
+                  }
                 >
-                  {page.thumbnail && <img draggable={false} src={api.mediaUrl(course.id, page.thumbnail)} />}
-                  <span>
-                    {pages.indexOf(page) + 1} · {page.title}
-                  </span>
+                  {page.thumbnail && clipWidth(page.start, page.end) >= 110 && (
+                    <img draggable={false} src={api.mediaUrl(course.id, page.thumbnail)} />
+                  )}
+                  {clipWidth(page.start, page.end) >= 66 ? (
+                    <span>
+                      {index.get(page.id)! + 1} · {page.title}
+                    </span>
+                  ) : (
+                    clipWidth(page.start, page.end) >= String(index.get(page.id)! + 1).length * 6 + 3 && (
+                      <small>{index.get(page.id)! + 1}</small>
+                    )
+                  )}
                 </button>
               ))}
             </div>
-            <div className="edit-lane voice-lane" aria-label="口播轨道" {...laneProps('voice')}>
+            <div className="edit-lane voice-lane" aria-label="口播轨道" onClick={seekLane}>
               {shown.flatMap((page) =>
-                page.voices.map((v) => (
-                  <button
-                    key={page.id + v.id}
-                    className={
-                      (v.assetId ? 'voiced ' : 'estimated ') +
-                      (t.time >= v.start && t.time < v.end ? 'active' : '')
-                    }
-                    style={rect(v.start, v.end)}
-                    draggable={v.editable}
-                    onDragStart={(e) => drag(e, { kind: 'voice', id: v.id, page: page.id })}
-                    title={v.text + ' · ' + (v.editable ? '拖动排列，双击预听' : '整段原声，双击预听')}
-                    onDoubleClick={() => t.play(v.start, v.end)}
-                  >
-                    {v.text}
-                  </button>
-                )),
+                page.voices
+                  .filter((v) => v.end >= start && v.start <= end)
+                  .map((v) => (
+                    <button
+                      key={page.id + v.id}
+                      className={
+                        (v.assetId ? 'voiced ' : 'estimated ') +
+                        (t.time >= v.start && t.time < v.end ? 'active' : '')
+                      }
+                      style={rect(v.start, v.end)}
+                      onPointerDown={(e) => {
+                        if (v.editable) drag(e, { kind: 'voice', id: v.id, page: page.id });
+                      }}
+                      title={v.text + ' · ' + (v.editable ? '拖动排列，双击预听' : '整段原声，双击预听')}
+                      onDoubleClick={() => t.play(v.start, v.end)}
+                    >
+                      {clipWidth(v.start, v.end) >= 38 && <span>{v.text}</span>}
+                    </button>
+                  )),
               )}
             </div>
-            <div className="edit-lane motion-rail" aria-label="动作时间线" {...laneProps('cue')}>
+            <div className="edit-lane motion-rail" aria-label="动作时间线" onClick={seekLane}>
               {shown.flatMap((page) => {
-                const track = [...(course.slides.find((s) => s.id === page.id)?.motionTrack ?? [])].sort(
+                const track = [...(course.slides[index.get(page.id)!].motionTrack ?? [])].sort(
                   (a, b) => a.startMs - b.startMs,
                 );
                 return track.map((cue) => {
-                  const m = course.speaker.motions.find((m) => m.id === cue.motionId);
+                  const m = motions.get(cue.motionId);
                   const at = page.start + cue.startMs;
-                  const invalid = at >= page.voiceEnd || snapMs(cue.startMs) > lastMotionFrameMs(page.voiceEnd - page.start),
+                  const invalid =
+                      at >= page.voiceEnd ||
+                      snapMs(cue.startMs) > lastMotionFrameMs(page.voiceEnd - page.start),
                     display = invalid ? Math.max(page.start, page.end - 40) : at;
                   return (
                     <button
                       key={cue.id}
-                      draggable
-                      className={'motion-event ' + (picked === cue.id ? 'chosen' : '')}
+                      className={
+                        'motion-event ' + (invalid ? 'invalid ' : '') + (picked === cue.id ? 'chosen' : '')
+                      }
                       style={{ left: percent(display - origin) }}
                       title={(m?.name ?? '缺失动作') + ' · ' + timecode(at) + (invalid ? ' · 超出口播' : '')}
                       onClick={(e) => {
@@ -309,12 +446,12 @@ export function EditTimeline({
                         setPicked(cue.id);
                         t.seek(display);
                       }}
-                      onDragStart={(e) =>
+                      onPointerDown={(e) =>
                         drag(e, {
                           kind: 'cue',
                           id: cue.id,
                           page: page.id,
-                          offset: Math.max(0, point(e.clientX) - display),
+                          offset: point(e.clientX) - display,
                         })
                       }
                     >
@@ -324,6 +461,16 @@ export function EditTimeline({
                 });
               })}
             </div>
+            {preview && (
+              <div
+                className={'drop-position' + (preview.error ? ' invalid' : preview.anchor ? ' snapped' : '')}
+                style={{ left: percent(preview.at - origin) }}
+              >
+                <span style={{ transform: preview.at > (start + end) / 2 ? 'translateX(-100%)' : undefined }}>
+                  <b>{preview.error || preview.label + ' · ' + timecode(preview.at)}</b>
+                </span>
+              </div>
+            )}
             <i
               className="edit-playhead"
               style={{ left: percent(Math.max(0, Math.min(length, t.time - origin))) }}
@@ -342,22 +489,25 @@ export function EditTimeline({
             </small>
           </div>
           <div className="motion-palette">
-            {lib.map((m) => (
-              <button
-                key={m.id}
-                aria-label={m.name}
-                draggable
-                onDragStart={(e) => drag(e, { kind: 'asset', id: m.id })}
-                onClick={() => place(m.id, t.time)}
-                title={m.name + ' · 点击插入播放头位置，或拖到动作轨'}
-              >
-                {m.name}
-                <small>
-                  {((course.assets.find((a) => a.id === m.assetId)?.info.durationMs ?? 0) / 1000).toFixed(2)}{' '}
-                  秒
-                </small>
-              </button>
-            ))}
+            <Paged label="剪辑动作" rows={lib} size={6}>
+              {(m) => (
+                <button
+                  key={m.id}
+                  aria-label={m.name}
+                  onPointerDown={(e) => drag(e, { kind: 'asset', id: m.id })}
+                  onClick={() => place(m.id, t.time)}
+                  title={m.name + ' · 点击插入播放头位置，或拖到动作轨'}
+                >
+                  {m.name}
+                  <small>
+                    {((course.assets.find((a) => a.id === m.assetId)?.info.durationMs ?? 0) / 1000).toFixed(
+                      2,
+                    )}{' '}
+                    秒
+                  </small>
+                </button>
+              )}
+            </Paged>
           </div>
         </section>
         {selected && (
@@ -378,16 +528,7 @@ export function EditTimeline({
               onCommit={(ms) => place(selected.motionId, ms, p.id, selected.id)}
             />
             <small>素材关键帧 {((selected.anchorMs ?? 0) / 1000).toFixed(2)} 秒</small>
-            <button
-              onClick={() => {
-                t.stop();
-                update((c) => {
-                  const s = c.slides.find((s) => s.id === p.id)!;
-                  s.motionTrack = s.motionTrack?.filter((m) => m.id !== selected.id);
-                });
-                setPicked('');
-              }}
-            >
+            <button title="删除选中动作 Delete" onClick={removeCue}>
               移除动作
             </button>
           </div>
@@ -399,7 +540,7 @@ export function EditTimeline({
               ? activeVoice.assetId
                 ? '整段原声播放 · 句界按稿件估算'
                 : '此句尚无音频 · 按讲稿估时静音预演'
-              : '拖动页面或口播句子排序，拖动时间尺定位。')}
+              : '拖动片段排序 · Ctrl + 滚轮缩放 · 方向键逐帧 · Alt + 方向键微调动作')}
         </small>
       </footer>
     </section>

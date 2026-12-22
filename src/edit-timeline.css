@@ -56,6 +56,16 @@
 .edit-toolbar small {
   color: #b3c6c4;
 }
+.edit-view select {
+  width: auto;
+}
+.video-lane button > small {
+  width: 100%;
+  font:
+    10px Consolas,
+    monospace;
+  text-align: center;
+}
 .edit-view {
   display: flex;
   align-items: center;
@@ -109,18 +119,18 @@
   cursor: ew-resize;
   overflow: hidden;
   touch-action: none;
-  background: repeating-linear-gradient(90deg, transparent 0 calc(5% - 1px), #465c5d calc(5% - 1px) 5%)
-    bottom/100% 4px no-repeat;
+  background: #233438;
 }
 .edit-ruler span {
   position: absolute;
-  top: 3px;
+  inset-block: 0;
+  padding: 3px 0 0 4px;
   white-space: nowrap;
-  font-size: 9px;
+  font-size: 10px;
   pointer-events: none;
-}
-.edit-ruler span:last-child {
-  transform: translateX(-100%);
+  border-left: 1px solid #51686b;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(20% - 1px), #58706e calc(20% - 1px) 20%)
+    bottom/100% 5px no-repeat;
 }
 .edit-lane,
 .edit-lane.motion-rail {
@@ -318,4 +328,103 @@
 }
 .trim-handle.end::after {
   margin-left: -1px;
+}
+
+.edit-console {
+  container-type: inline-size;
+  user-select: none;
+}
+.edit-console input {
+  user-select: text;
+}
+.edit-toolbar button,
+.edit-toolbar select {
+  min-height: 28px;
+}
+.edit-toolbar button {
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+.edit-toolbar .zoom-reset {
+  min-width: 40px;
+  font-variant-numeric: tabular-nums;
+}
+.edit-toolbar button[aria-pressed='true'] {
+  color: #a6f2d6;
+  border-color: #589887;
+  background: #204e48;
+}
+.edit-lane button,
+.motion-palette > button {
+  touch-action: none;
+}
+.edit-lane button {
+  padding-inline: 0;
+  min-width: 0;
+}
+.edit-lane button > span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.edit-lane:not(.motion-rail) button > span {
+  margin-inline: 3px;
+}
+.edit-lane button:not(.motion-event):hover {
+  filter: brightness(1.18);
+}
+.edit-lane .motion-event.invalid {
+  color: #ff9687;
+}
+.edit-lane .motion-event.chosen::before {
+  filter: drop-shadow(0 0 3px #ffd990);
+}
+.edit-console.dragging-clip,
+.edit-console.dragging-clip * {
+  cursor: grabbing;
+}
+.drop-position {
+  position: absolute;
+  pointer-events: none;
+  inset-block: 0;
+  border-left: 2px dashed currentColor;
+  color: #a6d9ff;
+  z-index: 5;
+}
+.drop-position.snapped {
+  color: #87f9ca;
+  border-left-style: solid;
+}
+.drop-position.invalid {
+  color: #ffac98;
+}
+.drop-position span {
+  position: absolute;
+  top: 1px;
+  padding: 4px 7px;
+  white-space: nowrap;
+  border-radius: 4px;
+  background: currentColor;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.drop-position b {
+  color: #112b2c;
+  font-weight: 600;
+}
+.edit-console footer .track-tools {
+  min-width: 0;
+}
+@container (max-width: 610px) {
+  .edit-console footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .edit-console footer .track-tools {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .edit-view {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
 }

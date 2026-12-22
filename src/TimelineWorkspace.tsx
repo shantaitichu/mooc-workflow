@@ -36,6 +36,8 @@ export function TimelineWorkspace({
   onSampleColor,
 }: Props) {
   const pages = useMemo(() => editTimeline(course), [course]);
+  const legacyLabels = useMemo(() => course.slides.map(s =>
+    currentArtifact(course, s, 'composition')?.model === 'ffmpeg-1080p25'), [course]);
   const page = pages.find((p) => p.id === slide.id)!;
   const index = pages.indexOf(page);
   const joins = useMemo(
@@ -122,7 +124,7 @@ export function TimelineWorkspace({
             const timeMs = active ? local : 0;
             const join = joins[i],
               joinUrl = join && ready[course.id + '/' + join.key];
-            const oldLabel = currentArtifact(course, s, 'composition')?.model === 'ffmpeg-1080p25';
+            const oldLabel = legacyLabels[i];
             const useLayers = editLayout || oldLabel || !!join || !!joins[i - 1];
             return (
               <div

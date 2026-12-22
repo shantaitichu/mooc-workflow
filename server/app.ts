@@ -1,3 +1,4 @@
+import { pageSize } from '../shared/task-time';
 import { maxPresenterVideoMs } from '../shared/domain';
 import { motionTemplate } from './volc-visual';
 import Fastify from 'fastify';
@@ -134,11 +135,15 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
   app.get('/overview', async (request) => {
     const user = await account(request);
     const [wallet] = await db.query('SELECT * FROM wallets WHERE organization_id=$1', [user.organizationId]);
+    const { ledgerPage } = z.object({ ledgerPage: z.coerce.number().int().min(0).max(1000000).optional() }).parse(request.query);
     const ledger = await db.query(
-      'SELECT * FROM ledger WHERE organization_id=$1 ORDER BY created_at DESC LIMIT 100',
-      [user.organizationId],
+      'SELECT * FROM ledger WHERE organization_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3',
+      [user.organizationId, ledgerPage === undefined ? 100 : pageSize, (ledgerPage ?? 0) * pageSize],
     );
+    const ledgerTotal = ledgerPage === undefined ? undefined :
+      Number((await db.query('SELECT COUNT(*) n FROM ledger WHERE organization_id=$1', [user.organizationId]))[0].n);
     return {
+      ledgerTotal,
       wallet: {
         availableMicros: Number(wallet.available),
         frozenMicros: Number(wallet.frozen),
@@ -354,12 +359,14 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
   });
   app.get('/jobs', async (request) => {
     const user = await account(request);
-    return (
-      await db.query(
-        'SELECT jobs.*,objects.expires_at AS output_expires_at FROM jobs LEFT JOIN objects ON objects.id=jobs.output_asset_id WHERE jobs.user_id=$1 ORDER BY jobs.created_at DESC LIMIT 200',
-        [user.id],
-      )
-    ).map(serializeJob);
+    const { page } = z.object({ page: z.coerce.number().int().min(0).max(1000000).optional() }).parse(request.query);
+    const items = (await db.query(
+      'SELECT jobs.*,objects.expires_at AS output_expires_at FROM jobs LEFT JOIN objects ON objects.id=jobs.output_asset_id WHERE jobs.user_id=$1 ORDER BY jobs.created_at DESC,jobs.id DESC LIMIT $2 OFFSET $3',
+      [user.id, page === undefined ? 200 : pageSize, (page ?? 0) * pageSize],
+    )).map(serializeJob);
+    if (page === undefined) return items;
+    const [row] = await db.query('SELECT COUNT(*) n FROM jobs WHERE user_id=$1', [user.id]);
+    return { items, total: Number(row.n) };
   });
   app.get('/jobs/:id', async (request) => {
     const user = await account(request);

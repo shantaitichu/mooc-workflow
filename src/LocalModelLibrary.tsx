@@ -1,3 +1,4 @@
+import { PagedRows, PagedSelect } from './Pagination';
 import { useEffect, useState } from 'react';
 import type { Course, LocalModelLibrary, LocalModelStatus } from '../shared/types';
 import { api } from './api';
@@ -41,18 +42,18 @@ export function LocalModelSettings({ catalog, models, course, select }: {
     {library && <p>服务器模型目录 <code>{library.directory}</code>。将兼容的 .pth 文件放入对应子目录，复制完成后刷新。</p>}
     {error && <p role="alert">{error}</p>}
     <table><thead><tr><th>模型</th><th>状态</th><th>当前课程使用的权重</th></tr></thead>
-      <tbody>{models.map(m => {
+      <PagedRows label="服务器模型" rows={models}>{m => {
         const family = library?.families.find(f => f.model === m.id);
         const id = family && course?.localWeights?.[family.model];
         return <tr key={m.id}><td>{m.name}{family && <p><code>{family.folder}/</code> · {family.format}</p>}</td>
           <td>{m.available ? '可用' : '不可用'}</td>
-          <td>{family && course ? <select aria-label={m.name + '权重'} value={id ?? ''}
+          <td>{family && course ? <PagedSelect name="模型权重" aria-label={m.name + '权重'} value={id ?? ''}
             onChange={event => select(family.model, event.target.value)}>
             <option value="">随引擎安装的默认权重</option>
             {id && !family.weights.some(w => w.id === id) && <option value={id} disabled>原权重缺失 · {id.slice(0, 12)}</option>}
             {family.weights.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select> : !course ? '请先打开课程' : '目录尚未就绪'}</td>
+          </PagedSelect> : !course ? '请先打开课程' : '目录尚未就绪'}</td>
         </tr>;
-      })}</tbody></table>
+      }}</PagedRows></table>
   </section>;
 }

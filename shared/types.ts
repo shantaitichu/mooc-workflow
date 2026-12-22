@@ -159,6 +159,7 @@ export interface BatchPage {
   number: number;
   slide: Slide;
   artifactIds: string[];
+  durationMs?: number;
   pending?: Slide;
   error?: string;
 }
@@ -265,14 +266,28 @@ export interface Quote {
   input: GenerationInput;
   pricingVersion: string;
 }
-export interface CloudJob {
+export interface TaskTiming {
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+}
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+}
+export interface VersionSummary {
+  revision: number;
+  updatedAt: string;
+  slideCount: number;
+}
+export interface CloudJob extends TaskTiming {
   id: string;
   kind: JobKind;
   model: string;
   status: JobStatus;
   costMicros: number;
   fingerprint: string;
-  createdAt: string;
   error?: string;
   outputAssetId?: string;
   outputExpiresAt?: string;
@@ -280,7 +295,7 @@ export interface CloudJob {
   preset?: MotionPreset;
   cancelRequested?: boolean;
 }
-export interface LocalTask {
+export interface LocalTask extends TaskTiming {
   id: string;
   courseId: string;
   slideId?: string;
@@ -288,7 +303,6 @@ export interface LocalTask {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   progress: number;
   message: string;
-  createdAt: string;
 }
 export interface WorkspaceState {
   courses: Course[];
@@ -330,7 +344,8 @@ export interface DesktopAPI {
   createCourse(title: string): Promise<Course>;
   renameCourse(id: string, title: string): Promise<Course>;
   saveCourse(course: Course, layoutChange?: LayoutChange): Promise<Course>;
-  history(courseId: string): Promise<Course[]>;
+  history(courseId: string): Promise<VersionSummary[]>;
+  taskPage(page: number): Promise<PageResult<LocalTask>>;
   restoreVersion(courseId: string, revision: number): Promise<Course>;
   speakerLibrary(): Promise<Array<{ id: string; name: string }>>;
   saveSpeaker(courseId: string): Promise<void>;
@@ -346,7 +361,8 @@ export interface DesktopAPI {
   logout(): Promise<void>;
   cloudOverview(): Promise<{ wallet: Wallet; ledger: LedgerEntry[]; models: ModelEntry[] }>;
   localModelLibrary(): Promise<LocalModelLibrary>;
-  cloudJobs(): Promise<CloudJob[]>;
+  cloudJobs(page: number): Promise<PageResult<CloudJob>>;
+  ledgerPage(page: number): Promise<PageResult<LedgerEntry>>;
   recoverCloudResult(courseId: string, jobId: string): Promise<Course>;
   exportLedger(): Promise<string | null>;
   grant(email: string, amountMicros: number, key: string): Promise<void>;

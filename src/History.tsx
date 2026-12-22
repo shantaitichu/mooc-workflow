@@ -1,5 +1,6 @@
+import { PagedSelect } from './Pagination';
 import { useEffect, useState } from 'react';
-import type { Course } from '../shared/types';
+import type { Course, VersionSummary } from '../shared/types';
 import { api } from './api';
 export function History({
   course,
@@ -10,13 +11,16 @@ export function History({
   restored: (c: Course) => void;
   error: (message: string) => void;
 }) {
-  const [versions, setVersions] = useState<Course[]>([]);
+  const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selected, setSelected] = useState('');
   useEffect(() => {
+    let current = true;
+    setSelected('');
     void api
       .history(course.id)
-      .then(setVersions)
-      .catch((e) => error(String(e)));
+      .then(rows => { if (current) setVersions(rows); })
+      .catch((e) => { if (current) error(String(e)); });
+    return () => { current = false; };
   }, [course.id, course.revision]);
   return (
     <section className="history-control">
@@ -24,14 +28,14 @@ export function History({
       <p className="subtle-note">
         回退讲稿、页面顺序与设置，保留所有已生成素材。当前设置也会保存为历史版本。
       </p>
-      <select aria-label="工程历史版本" value={selected} onChange={(e) => setSelected(e.target.value)}>
+      <PagedSelect name="工程历史" aria-label="工程历史版本" value={selected} onChange={(e) => setSelected(e.target.value)}>
         <option value="">选择历史版本</option>
         {versions.map((v) => (
           <option key={v.revision} value={v.revision}>
-            版本 {v.revision} · {new Date(v.updatedAt).toLocaleString()} · {v.slides.length} 页
+            版本 {v.revision} · {new Date(v.updatedAt).toLocaleString()} · {v.slideCount} 页
           </option>
         ))}
-      </select>
+      </PagedSelect>
       <button
         className="button"
         disabled={!selected}

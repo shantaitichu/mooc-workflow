@@ -1,3 +1,4 @@
+import { pageSize } from '../shared/task-time';
 import type { DesktopAPI, WorkspaceState, Course } from '../shared/types';
 import { newCourse, newSlide, normalizeCourseTitle, updateNarration } from '../shared/domain';
 import { importLayouts, updateLayoutLibrary } from '../shared/layout';
@@ -145,6 +146,11 @@ function previewAPI(): DesktopAPI {
     openExport: unsupported,
     openMediaLocation: unsupported,
     cloudJobs: unsupported,
+    ledgerPage: unsupported,
+    taskPage: async page => {
+      const tasks = read().tasks;
+      return { items: tasks.slice(page * pageSize, (page + 1) * pageSize), total: tasks.length };
+    },
     recoverCloudResult: unsupported,
     exportLedger: unsupported,
     mediaUrl: () => '',

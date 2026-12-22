@@ -91,6 +91,10 @@ export class Database implements Connection {
       `CREATE INDEX IF NOT EXISTS objects_expiry ON objects(expires_at)`,
     ])
       await this.exec(sql);
+    // updated_at also acts as a polling lease, so it cannot represent the start.
+    if (this.postgres) await this.exec('ALTER TABLE jobs ADD COLUMN IF NOT EXISTS started_at TEXT');
+    else if (!(await this.query('PRAGMA table_info(jobs)')).some(column => column.name === 'started_at'))
+      await this.exec('ALTER TABLE jobs ADD COLUMN started_at TEXT');
   }
   async close() {
     await this.tail;

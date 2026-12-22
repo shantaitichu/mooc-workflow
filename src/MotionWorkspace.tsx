@@ -1,3 +1,4 @@
+import { Paged } from './Pagination';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Clapperboard, Film, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { Course, MotionAsset, MotionCut, SavedMotionCut } from '../shared/types';
@@ -255,7 +256,7 @@ export function MotionWorkspace({ course, localPresenter, accountId, cloudUrl, b
         </header>
         {available.length ? (
           <div className="motion-card-grid">
-            {available.map((m) => {
+            <Paged label="可用动作" rows={available} size={6}>{(m) => {
               const asset = course.assets.find((a) => a.id === m.assetId)!;
               return (
                 <article key={m.id} className="motion-item">
@@ -326,7 +327,7 @@ export function MotionWorkspace({ course, localPresenter, accountId, cloudUrl, b
                   />
                 </article>
               );
-            })}
+            }}</Paged>
           </div>
         ) : (
           <div className="motion-shelf-empty">
@@ -339,7 +340,7 @@ export function MotionWorkspace({ course, localPresenter, accountId, cloudUrl, b
         <details className="motion-archive">
           <summary>历史素材与待处理片段（{archived.length}）</summary>
           <div className="motion-card-grid">
-            {archived.map((m) => {
+            <Paged label="历史动作" rows={archived} size={6}>{(m) => {
               const asset = course.assets.find((a) => a.id === m.assetId);
               const range = m.sourceClip?.split(':');
               const editable = range?.length === 3 && range[0] === source?.sha256;
@@ -407,7 +408,7 @@ export function MotionWorkspace({ course, localPresenter, accountId, cloudUrl, b
                   )}
                 </article>
               );
-            })}
+            }}</Paged>
           </div>
         </details>
       )}

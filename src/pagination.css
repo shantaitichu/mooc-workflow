@@ -1,0 +1,112 @@
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #43605e;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  flex: 0 0 100%;
+  padding: 8px 0;
+  line-height: 1.3;
+}
+.pager .page-range {
+  color: #5d7479;
+  margin-right: 6px;
+}
+.pager .pager-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pager .pager-number input[type='text'][inputmode],
+.pager.pager button {
+  border-radius: 5px;
+  border: 1px solid #d6e4df;
+  background: white;
+  color: #235f54;
+  font: inherit;
+  padding: 0;
+  line-height: normal;
+  margin: 0;
+  text-align: center;
+  min-width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+}
+.pager.pager button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+}
+.pager.pager button:not(:disabled):hover {
+  background: #e0f4ed;
+  border-color: #89b7a7;
+}
+.pager.pager button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.slide-panel > .pager {
+  flex: none;
+  border-top: 1px solid #edf2f1;
+  padding: 6px;
+}
+.pager.mini {
+  flex: none;
+  gap: 3px;
+  padding: 0;
+}
+.paged-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.paged-select > select {
+  min-width: 0;
+  flex: 1 1 115px;
+}
+.paged-select > .pager {
+  margin-left: auto;
+}
+.breadcrumbs .paged-select {
+  flex-wrap: nowrap;
+}
+.breadcrumbs .paged-select > select {
+  flex-basis: 165px;
+}
+.task-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #316d62;
+  white-space: nowrap;
+}
+.app-footer .task-time {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.task-list .task {
+  min-width: 0;
+}
+.edit-console .pager,
+.edit-console .pager .page-range {
+  color: #bbd1cc;
+}
+.edit-console .pager .pager-number input[type='text'],
+.edit-console .pager.pager button {
+  color: #d3ebe5;
+  background: #304449;
+  border-color: #49716b;
+}
+.edit-console .pager.pager button:not(:disabled):hover {
+  background: #416260;
+}

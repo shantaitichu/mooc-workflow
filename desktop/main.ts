@@ -1,3 +1,5 @@
+import { pageSize } from '../shared/task-time';
+import type { CloudJob, LedgerEntry, PageResult } from '../shared/types';
 import { motionJoinPath, prepareMotionJoin } from './motion-join';
 import { motionJoinTiming, resolveTrack } from '../shared/motion-track';
 import { getMotionPlacement } from './motion-placement';
@@ -27,6 +29,11 @@ const motionCutSchema = z.object({
   startMs: z.number().int().nonnegative(),
   endMs: z.number().int().positive(),
 });
+
+const pageIndex = z.number().int().min(0).max(1000000).default(0);
+function legacyPage<T>(rows: T[], page: number) {
+  return { items: rows.slice(page * pageSize, (page + 1) * pageSize), total: rows.length };
+}
 
 async function main() {
   protocol.registerSchemesAsPrivileged([
@@ -131,7 +138,7 @@ async function main() {
       courses: store.list(),
       layoutLibrary: store.layoutLibrary(),
       settings: store.settings(),
-      tasks: store.tasks(),
+      tasks: store.runningTasks(),
       capabilities: await capabilities(),
       account: cloud.account,
     }),
@@ -272,7 +279,19 @@ async function main() {
     },
     cloudOverview: () => cloud.request('/overview'),
     localModelLibrary: () => cloud.request('/model-library'),
-    cloudJobs: () => cloud.request('/jobs'),
+    taskPage: (page: unknown) => store.taskPage(pageIndex.parse(page)),
+    cloudJobs: async (value: unknown) => {
+      const page = pageIndex.parse(value);
+      const result = await cloud.request<PageResult<CloudJob> | CloudJob[]>('/jobs?page=' + page);
+      return Array.isArray(result) ? legacyPage(result, page) : result;
+    },
+    ledgerPage: async (value: unknown) => {
+      const page = pageIndex.parse(value);
+      const { ledger, ledgerTotal } = await cloud.request<{ ledger: LedgerEntry[]; ledgerTotal?: number }>(
+        '/overview?ledgerPage=' + page,
+      );
+      return ledgerTotal == null ? legacyPage(ledger, page) : { items: ledger, total: ledgerTotal };
+    },
     recoverCloudResult: (courseId: unknown, jobId: unknown) =>
       production.recoverCloudResult(z.uuid().parse(courseId), z.uuid().parse(jobId)),
     exportLedger: async () => {

@@ -1,3 +1,4 @@
+import { Paged, PagedSelect } from './Pagination';
 import { useState } from 'react';
 import type { Course, ImportResult } from '../shared/types';
 import { api } from './api';
@@ -46,12 +47,12 @@ export function ReplaceDeck({
             <p className="subtle-note">
               选择要继承讲稿的旧页面。新增页面使用新课件备注；未匹配旧页面移出课程，但保留历史版本与素材。
             </p>
-            {staged.stagedSlides!.map((slide, i) => (
+            <Paged label="替换课件" rows={staged.stagedSlides!} size={6}>{(slide, i) => (
               <label className="field" key={slide.id}>
                 <span>
                   新第 {i + 1} 页：{slide.title}
                 </span>
-                <select
+                <PagedSelect name="旧页面"
                   value={mapping[i]}
                   onChange={(e) => setMapping((m) => m.map((v, j) => (j === i ? e.target.value : v)))}
                 >
@@ -61,9 +62,9 @@ export function ReplaceDeck({
                       旧第 {index + 1} 页：{old.title}
                     </option>
                   ))}
-                </select>
+                </PagedSelect>
               </label>
-            ))}
+            )}</Paged>
             <div className="modal-actions">
               <button className="button" onClick={() => setStaged(undefined)}>
                 取消替换

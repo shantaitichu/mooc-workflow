@@ -5,6 +5,8 @@ import type { Database, Connection } from './database';
 const now = () => new Date().toISOString();
 export const serializeJob = (row: any): CloudJob => {
   const input = JSON.parse(row.input);
+  const finished = ['succeeded', 'failed', 'cancelled'].includes(row.status);
+  const start = row.started_at ?? row.created_at;
   return {
     id: row.id,
     kind: input.kind,
@@ -15,6 +17,11 @@ export const serializeJob = (row: any): CloudJob => {
     status: row.status,
     costMicros: Number(row.cost),
     createdAt: row.created_at,
+    startedAt: row.started_at ?? undefined,
+    finishedAt: finished ? row.updated_at : undefined,
+    durationMs: finished
+      ? row.status === 'cancelled' && !row.started_at ? 0 : Math.max(0, Date.parse(row.updated_at) - Date.parse(start))
+      : undefined,
     error: row.error || undefined,
     outputAssetId: row.output_asset_id || undefined,
     voiceId: row.voice_id || undefined,

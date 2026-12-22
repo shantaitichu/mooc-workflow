@@ -1,3 +1,4 @@
+import { pageSize, recordTask } from '../shared/task-time';
 import { DatabaseSync } from 'node:sqlite';
 import {
   mkdirSync,
@@ -55,13 +56,15 @@ export class WorkspaceStore {
       this.db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('layout-library',?)")
         .run(JSON.stringify(importLayouts(this.list())));
     }
-    for (const task of this.tasks())
-      if (task.status === 'running')
-        this.setTask({
+    for (const task of this.runningTasks())
+      this.setTask(
+        {
           ...task,
           status: 'failed',
           message: '上次运行已中断。重新生成时会复用已完成素材，并恢复查询已提交的云任务。',
-        });
+        },
+        true,
+      );
   }
   list(): Course[] {
     return (this.db.prepare('SELECT data FROM courses WHERE archived=0').all() as { data: string }[])
@@ -119,17 +122,17 @@ export class WorkspaceStore {
     change(c);
     return this.save(c, true);
   }
-  history(id: string): Course[] {
+  history(id: string) {
     this.get(id);
-    return (
-      this.db
-        .prepare('SELECT data FROM versions WHERE course_id=? ORDER BY revision DESC LIMIT 100')
-        .all(id) as { data: string }[]
-    ).map((r) => readCourse(r.data));
+    return this.db.prepare(`SELECT revision, json_extract(data,'$.updatedAt') AS updatedAt,
+      json_array_length(data,'$.slides') AS slideCount FROM versions
+      WHERE course_id=? ORDER BY revision DESC`).all(id);
   }
   restoreVersion(id: string, revision: number): Course {
     const current = this.get(id);
-    const old = this.history(id).find((c) => c.revision === revision);
+    const row = this.db.prepare('SELECT data FROM versions WHERE course_id=? AND revision=?')
+      .get(id, revision) as { data: string } | undefined;
+    const old = row && readCourse(row.data);
     if (!old) throw new Error('历史版本不存在');
     return this.save(
       { ...old, batches: current.batches, revision: current.revision, assets: current.assets, artifacts: current.artifacts },
@@ -289,15 +292,21 @@ export class WorkspaceStore {
       )
       .run(key, value);
   }
-  tasks(): LocalTask[] {
-    return (
-      this.db.prepare('SELECT data FROM tasks ORDER BY rowid DESC LIMIT 100').all() as { data: string }[]
-    ).map((r) => JSON.parse(r.data));
+  runningTasks(): LocalTask[] {
+    return this.db.prepare("SELECT data FROM tasks WHERE json_extract(data,'$.status')='running' ORDER BY rowid DESC")
+      .all().map(row => JSON.parse(String(row.data)));
   }
-  setTask(task: LocalTask) {
+  taskPage(page: number) {
+    const total = Number(this.db.prepare('SELECT COUNT(*) n FROM tasks').get()!.n);
+    const items: LocalTask[] = this.db.prepare('SELECT data FROM tasks ORDER BY rowid DESC LIMIT ? OFFSET ?')
+      .all(pageSize, page * pageSize).map(row => JSON.parse(String(row.data)));
+    return { items, total };
+  }
+  setTask(task: LocalTask, interrupted = false) {
+    const saved = interrupted ? task : recordTask(task);
     this.db
       .prepare('INSERT INTO tasks(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
-      .run(task.id, JSON.stringify(task));
+      .run(task.id, JSON.stringify(saved));
   }
   remote(key: string): string | undefined {
     return (

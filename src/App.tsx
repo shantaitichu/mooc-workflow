@@ -1,3 +1,4 @@
+import { Duration, Paged, PagedRows, PagedSelect, Pager, RemotePage, usePages } from './Pagination';
 import { TimelineWorkspace } from './TimelineWorkspace';
 import { LocalModelSettings, useModelLibrary, weightName } from './LocalModelLibrary';
 import { CanvasSettings } from './CanvasSettings';
@@ -480,7 +481,8 @@ export default function App() {
   const activeAudition = audition && audition.course === course?.id && audition.voice === voiceId ? audition.asset : undefined;
   const sampleName = view === 'speaker' && course && voiceId ? voicePreviewFile(course.speech.model, voiceId).name : undefined;
   const auditionAsset = activeAudition ?? (sampleName && course?.assets.find(a => a.kind === 'audio' && a.name === sampleName)?.id);
-  const currentTasks = state?.tasks.filter((t) => t.courseId === course?.id) ?? [];
+  const deck = usePages(course?.slides.length ?? 0, 8, course?.id, course?.slides.findIndex(s => s.id === selectedId));
+  const activeTask = state?.tasks.find((t) => t.courseId === course?.id && t.status === 'running');
   const nav: Array<{ key: View; icon: ReactNode; title: string }> = [
     { key: 'editor', icon: <Layers3 />, title: '课程制作' },
     { key: 'speaker', icon: <UserRound />, title: '讲师档案' },
@@ -561,7 +563,7 @@ export default function App() {
           <div className="breadcrumbs">
             我的课程
             <ChevronRight size={14} />
-            <select
+            <PagedSelect name="课程"
               aria-label="切换课程"
               value={course?.id ?? ''}
               onChange={(e) => {
@@ -580,7 +582,7 @@ export default function App() {
                   {c.title}
                 </option>
               ))}
-            </select>
+            </PagedSelect>
             {course && (
               <button
                 className="icon-button"
@@ -751,53 +753,57 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <div className="slide-list">
-                    {course.slides.map((s, i) => (
-                      <div className="selectable-slide" key={s.id}>
-                        <input
-                          type="checkbox"
-                          aria-label={'选择第 ' + (i + 1) + ' 页'}
-                          checked={marked.includes(s.id)}
-                          onChange={(e) =>
-                            setMarked(
-                              e.target.checked ? [...marked, s.id] : marked.filter((id) => id !== s.id),
-                            )
-                          }
-                        />
-                        <button
-                          className={`slide-card ${s.id === selectedId ? 'selected' : ''}`}
-                          onClick={() => {
-                            setSelectedId(s.id);
-                          }}
-                        >
-                          <div className="slide-number">{String(i + 1).padStart(2, '0')}</div>
-                          <div className="slide-card-body">
-                            <div className="thumbnail">
-                              {s.assetId ? (
-                                <img src={api.mediaUrl(course.id, s.assetId)} />
-                              ) : (
-                                <div className="thumb-placeholder">
-                                  <span>MOOC / {String(i + 1).padStart(2, '0')}</span>
-                                  <b>{s.title}</b>
-                                  <i />
-                                  <i />
-                                </div>
-                              )}
-                              <span className="thumb-duration">
-                                {clockText(estimatedDuration(s.spokenText, speechFor(course, s)))}
-                              </span>
+                  <div className="slide-list" key={deck.page}>
+                    {deck.slice(course.slides).map((s, index) => {
+                      const i = deck.offset + index;
+                      return (
+                        <div className="selectable-slide" key={s.id}>
+                          <input
+                            type="checkbox"
+                            aria-label={'选择第 ' + (i + 1) + ' 页'}
+                            checked={marked.includes(s.id)}
+                            onChange={(e) =>
+                              setMarked(
+                                e.target.checked ? [...marked, s.id] : marked.filter((id) => id !== s.id),
+                              )
+                            }
+                          />
+                          <button
+                            className={`slide-card ${s.id === selectedId ? 'selected' : ''}`}
+                            onClick={() => {
+                              setSelectedId(s.id);
+                            }}
+                          >
+                            <div className="slide-number">{String(i + 1).padStart(2, '0')}</div>
+                            <div className="slide-card-body">
+                              <div className="thumbnail">
+                                {s.assetId ? (
+                                  <img src={api.mediaUrl(course.id, s.assetId)} />
+                                ) : (
+                                  <div className="thumb-placeholder">
+                                    <span>MOOC / {String(i + 1).padStart(2, '0')}</span>
+                                    <b>{s.title}</b>
+                                    <i />
+                                    <i />
+                                  </div>
+                                )}
+                                <span className="thumb-duration">
+                                  {clockText(estimatedDuration(s.spokenText, speechFor(course, s)))}
+                                </span>
+                              </div>
+                              <div className="slide-caption">
+                                <strong>{s.title}</strong>
+                                <span className="status-dot" data-status={slideStatus(course, s)} />
+                              </div>
+                              <small>{Object.values(outputLabels(course, s)).join(' · ')}</small>
+                              <small>{statusLabels[slideStatus(course, s)]}</small>
                             </div>
-                            <div className="slide-caption">
-                              <strong>{s.title}</strong>
-                              <span className="status-dot" data-status={slideStatus(course, s)} />
-                            </div>
-                            <small>{Object.values(outputLabels(course, s)).join(' · ')}</small>
-                            <small>{statusLabels[slideStatus(course, s)]}</small>
-                          </div>
-                        </button>
-                      </div>
-                    ))}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
+                  <Pager label="课件页面" state={deck} mini />
                   <div className="slide-panel-bottom">
                     <Button
                       onClick={() =>
@@ -948,7 +954,7 @@ export default function App() {
                             导入真人录音
                           </button>
                         </div>
-                        {segmentsFor(slide).map((segment, i) => {
+                        <Paged label="本页口播" rows={segmentsFor(slide)} size={6} key={slide.id}>{(segment, i) => {
                           const audio = currentArtifact(course, slide, 'audio', segment);
                           return (
                             <div className="audio-segment" key={segment.id}>
@@ -975,7 +981,7 @@ export default function App() {
                               )}
                             </div>
                           );
-                        })}
+                        }}</Paged>
                         {!segmentsFor(slide).length && (
                           <div className="audio-empty">
                             <div className="wave-placeholder">
@@ -1227,7 +1233,7 @@ export default function App() {
                           {state.layoutLibrary.length > 0 && (
                             <>
                               <h3>共享版式</h3>
-                              <div className="layout-options shared-layouts">{state.layoutLibrary.map(layoutButton)}</div>
+                              <div className="layout-options shared-layouts"><Paged label="共享版式" size={6} rows={state.layoutLibrary}>{layoutButton}</Paged></div>
                             </>
                           )}
                           <CanvasSettings
@@ -1309,7 +1315,7 @@ export default function App() {
                             }}>将本地路线应用到所有现有页面</Button>}
                           </>}
                           <Field label="页面动作模式">
-                            <select
+                            <PagedSelect name="页面动作"
                               value={slide.motionId ?? ''}
                               onChange={(e) =>
                                 updateSlide((s) => {
@@ -1325,7 +1331,7 @@ export default function App() {
                                     整页 · {m.name}
                                   </option>
                                 ))}
-                            </select>
+                            </PagedSelect>
                           </Field>
                           <Field label={`人物大小 ${options!.presenterScale}%`}>
                             <input
@@ -1524,11 +1530,8 @@ export default function App() {
                           <p className="subtle-note">
                             旧产物不会被覆盖。回到对应讲稿及设置时会自动复用；过期成片仅供比较。
                           </p>
-                          {course.artifacts
-                            .filter((a) => a.slideId === slide.id && !a.batchId)
-                            .slice()
-                            .reverse()
-                            .map((a) => (
+                          <Paged label="旧版素材" key={slide.id} size={4}
+                            rows={course.artifacts.filter(a => a.slideId === slide.id && !a.batchId).reverse()}>{a => (
                               <div className="version" key={a.id}>
                                 <b>
                                   {a.stage === 'audio' ? '配音' : a.stage === 'video' ? '人物' : '页面成片'}
@@ -1542,7 +1545,7 @@ export default function App() {
                                   <video controls src={api.mediaUrl(course.id, a.assetId)} />
                                 )}
                               </div>
-                            ))}
+                            )}</Paged>
                           {!course.artifacts.some((a) => a.slideId === slide.id && !a.batchId) && (
                             <p className="muted">本页没有未归组的旧版素材。</p>
                           )}
@@ -1856,7 +1859,7 @@ export default function App() {
                   {(!referenceTts || (!course.speaker.voiceAssetId &&
                     (course.speaker.voiceIds['index-tts2'] || voiceList.some(v => v.model === 'index-tts2')))) &&
                   <Field label={referenceTts ? '已有本地音色' : '可用音色'}>
-                    <select
+                    <PagedSelect name="音色"
                       value={course.speaker.voiceIds[course.speech.model] ?? ''}
                       disabled={!state?.account}
                       onChange={(e) => {
@@ -1882,7 +1885,7 @@ export default function App() {
                             {new Date(v.created_at).toLocaleString()} · {v.id.slice(-8)}
                           </option>
                         ))}
-                    </select>
+                    </PagedSelect>
                   </Field>}
                   <Button
                     disabled={!voiceId || !!busy}
@@ -1975,7 +1978,7 @@ export default function App() {
             )}
             {view === 'tasks' && (
               <>
-                {course && <ProductionHistory key={course.id} course={course} localPresenter={localPresenter} disabled={!!busy || currentTasks.some(t => t.status === 'running')}
+                {course && <ProductionHistory key={course.id} course={course} localPresenter={localPresenter} disabled={!!busy || !!activeTask}
                   submit={async request => {
                     await beforeNative(async c => {
                       if (c.id !== request.courseId) throw new Error('当前课程已更换。');
@@ -1995,9 +1998,9 @@ export default function App() {
                     }}
                   />
                 </details>}
-                {state.tasks.length ? (
+                <RemotePage label="制作任务" load={api.taskPage} refreshKey={state.tasks}>{tasks => tasks.length ? (
                   <div className="task-list">
-                    {state.tasks.map((t) => (
+                    {tasks.map((t) => (
                       <div className="card task" key={t.id}>
                         <div className="section-row">
                           <h3>{t.label}</h3>
@@ -2012,7 +2015,10 @@ export default function App() {
                             }
                           </span>
                         </div>
-                        <p>{state.courses.find((c) => c.id === t.courseId)?.title}</p>
+                        <div className="section-row">
+                          <p>{state.courses.find((c) => c.id === t.courseId)?.title}</p>
+                          <Duration task={t} />
+                        </div>
                         <div className="progress">
                           <i style={{ width: `${t.progress}%` }} />
                         </div>
@@ -2045,7 +2051,7 @@ export default function App() {
                     title="暂时没有制作任务"
                     text="从课程中生成一页样片，任务会在这里显示。"
                   />
-                )}
+                )}</RemotePage>
               </>
             )}
             {view === 'billing' && (
@@ -2105,8 +2111,7 @@ export default function App() {
                             <th>状态</th>
                           </tr>
                         </thead>
-                        <tbody>
-                          {overview.models.map((m) => (
+                        <PagedRows label="模型目录" rows={overview.models}>{m => (
                             <tr key={m.id}>
                               <td>{m.name}</td>
                               <td>
@@ -2118,8 +2123,7 @@ export default function App() {
                                 </span>
                               </td>
                             </tr>
-                          ))}
-                        </tbody>
+                          )}</PagedRows>
                       </table>
                     </section>
                     {state.account.role === 'admin' && (
@@ -2162,6 +2166,7 @@ export default function App() {
                           导出完整账单 CSV
                         </Button>
                       </div>
+                      <RemotePage label="用量账单" load={api.ledgerPage} refreshKey={overview}>{entries => <>
                       <table>
                         <thead>
                           <tr>
@@ -2172,7 +2177,7 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody>
-                          {overview.ledger.map((l) => (
+                          {entries.map((l) => (
                             <tr key={l.id}>
                               <td>{new Date(l.createdAt).toLocaleString()}</td>
                               <td>
@@ -2184,7 +2189,8 @@ export default function App() {
                           ))}
                         </tbody>
                       </table>
-                      {!overview.ledger.length && <p className="muted">暂无用量记录</p>}
+                      {!entries.length && <p className="muted">暂无用量记录</p>}
+                      </>}</RemotePage>
                     </section>
                   </>
                 ) : (
@@ -2358,7 +2364,8 @@ export default function App() {
             原稿保留 · 版本可追溯 · 按页返修
           </span>
           <span>
-            {currentTasks.find((t) => t.status === 'running')?.message ?? '准备就绪'} <i /> v0.1.0
+            {activeTask && <Duration task={activeTask} />}
+            {activeTask?.message ?? '准备就绪'} <i /> v0.1.0
           </span>
         </footer>
       </main>

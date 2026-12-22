@@ -1,3 +1,4 @@
+import { Paged } from './Pagination';
 import { useEffect, useRef, useState } from 'react';
 import { Play, Scissors, Trash2 } from 'lucide-react';
 import type { Course, SavedMotionCut } from '../shared/types';
@@ -100,7 +101,7 @@ export function SavedCutList({
             </div>
           )}
           <div className="saved-cut-list">
-            {cuts.map((cut) => {
+            <Paged label="已保存选段" rows={cuts} size={6}>{(cut) => {
               const source = course.assets.find((a) => a.id === cut.sourceId);
               const generated = course.speaker.motions.some(
                 (m) => m.origin !== 'local' && m.cutId === cut.id && readyMotion(course, m),
@@ -176,7 +177,7 @@ export function SavedCutList({
                   {preview && source && <CutPreview src={api.mediaUrl(course.id, source.id)} cut={cut} />}
                 </article>
               );
-            })}
+            }}</Paged>
           </div>
         </>
       )}

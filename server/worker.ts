@@ -58,9 +58,10 @@ export class Worker {
         if (!j) return undefined;
         // Lease running polls via updated_at to avoid concurrent polling and duplicate downloads.
         if (j.status === 'running' && Date.now() - Date.parse(j.updated_at) < 4000) return undefined;
-        await c.exec("UPDATE jobs SET status='running',updated_at=$1 WHERE id=$2", [
+        await c.exec("UPDATE jobs SET status='running',updated_at=$1,started_at=COALESCE(started_at,$3) WHERE id=$2", [
           new Date(Date.now() + 5 * 60000).toISOString(),
           j.id,
+          new Date().toISOString(),
         ]);
         return j;
       });

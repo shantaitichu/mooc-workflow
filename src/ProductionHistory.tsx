@@ -1,3 +1,5 @@
+import { formatDuration } from '../shared/task-time';
+import { Paged, PagedSelect } from './Pagination';
 import { useState } from 'react';
 import { batchCourse, outputLabels, pageOutputs, repairSlide } from '../shared/production-batches';
 import { slideFingerprint } from '../shared/domain';
@@ -42,6 +44,17 @@ export function ProductionHistory({
     );
   const estimateMicros = estimate ? (order?.operation === 'audio' ? estimate.audioMicros : estimate.totalMicros) : 0;
   const operationName = { resume: '继续生成本页', audio: '仅重做配音', video: '重做人物视频并合成' };
+
+  const filtered = source.slides.map((slide, i) => ({ slide, i }))
+    .filter(({ slide }) => {
+      if (filter === 'all') return true;
+      const outputs = pageOutputs(source, slide);
+      if (filter === 'complete') return !!outputs.composition;
+      if (filter === 'incomplete') return !outputs.composition;
+      if (filter === 'audio') return !!outputs.audio || (outputs.parts.length > 0 && outputs.parts.length === outputs.total);
+      if (filter === 'video') return !!outputs.video;
+      return true;
+    });
 
   function prepare(slide: Slide, operation: PageOperation, recordingId?: string) {
     const existing =
@@ -104,7 +117,7 @@ export function ProductionHistory({
       <div className="batch-tools">
         <label>
           查看范围
-          <select
+          <PagedSelect name="生成批次"
             value={scope}
             onChange={(e) => {
               setScope(e.target.value);
@@ -121,7 +134,7 @@ export function ProductionHistory({
                 </option>
               ))
               .reverse()}
-          </select>
+          </PagedSelect>
         </label>
         <label>
           筛选
@@ -135,18 +148,10 @@ export function ProductionHistory({
         </label>
       </div>
       {source.slides.length === 0 && <p>当前课程还没有页面。</p>}
-      {source.slides.map((slide, i) => {
-        const record = batch?.pages[i];
+      {source.slides.length > 0 && !filtered.length && <p>没有符合筛选条件的页面。</p>}
+      <Paged label="批次页面" key={scope + '/' + filter} size={8} rows={filtered}>{({ slide, i }) => {
         const outputs = pageOutputs(source, slide);
-        if (
-          (filter === 'complete' && !outputs.composition) ||
-          (filter === 'incomplete' && outputs.composition) ||
-          (filter === 'audio' &&
-            !outputs.audio &&
-            !(outputs.parts.length && outputs.parts.length === outputs.total)) ||
-          (filter === 'video' && !outputs.video)
-        )
-          return null;
+        const record = batch?.pages[i];
         const labels = outputLabels(source, slide);
         const artifacts = record
           ? source.artifacts.filter((a) => a.slideId === slide.id)
@@ -160,6 +165,7 @@ export function ProductionHistory({
                 第 {record?.number ?? i + 1} 页　{slide.title}
               </strong>
               <div className="batch-stages">
+                {record?.durationMs != null && <span>本页耗时 {formatDuration(record.durationMs)}</span>}
                 {Object.values(labels).map((label) => (
                   <span key={label}>{label}</span>
                 ))}
@@ -217,7 +223,7 @@ export function ProductionHistory({
             </div>
             {expanded === slide.id && (
               <div className="batch-media">
-                {[...artifacts].reverse().map((a) => (
+                <Paged label="本页生成素材" rows={[...artifacts].reverse()} size={4}>{(a) => (
                   <div key={a.id}>
                     <strong>
                       {a.stage === 'audio'
@@ -243,12 +249,12 @@ export function ProductionHistory({
                     )}
                     <OpenMediaLocation courseId={course.id} id={a.assetId} />
                   </div>
-                ))}
+                )}</Paged>
               </div>
             )}
           </article>
         );
-      })}
+      }}</Paged>
       {order && selected && (
         <div className="batch-confirm" role="group" aria-label="返修预算">
           <strong>

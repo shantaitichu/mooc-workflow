@@ -95,7 +95,7 @@ export class Production {
   }
   async start(request: ProductionRequest): Promise<string> {
     await this.media.ffmpeg();
-    if (this.store.tasks().some(t => t.courseId === request.courseId && t.status === 'running'))
+    if (this.store.runningTasks().some(t => t.courseId === request.courseId))
       throw new Error('当前课程已有制作任务，请等待或停止后再试。');
     const live = this.store.get(request.courseId);
     const batch = live.batches?.find(b => b.id === request.batchId);
@@ -168,6 +168,7 @@ export class Production {
       } else {
         const record = c.batches!.find(b => b.id === batchId)!.pages.find(p => p.slide.id === selected[0].id)!;
         record.pending = selected[0];
+        delete record.durationMs;
         delete record.error;
       }
     });
@@ -198,6 +199,7 @@ export class Production {
     };
     for (const [index, slide] of slides.entries()) {
       if (signal.aborted) break;
+      const pageStart = performance.now();
       task.slideId = slide.id;
       progress(`第 ${index + 1}/${slides.length} 页 · ${slide.title}`);
       try {
@@ -207,6 +209,7 @@ export class Production {
         this.store.mutate(course.id, c => {
           const batch = c.batches!.find(b => b.id === this.batchIds.get(course))!;
           const page = batch.pages.find(p => p.slide.id === slide.id)!;
+          page.durationMs = Math.round(performance.now() - pageStart);
           if (page.pending) {
             const live = c.slides.find(s => s.id === slide.id);
             const latest = c.batches!.filter(b => b.pages.some(p => p.slide.id === slide.id)).at(-1);
@@ -225,7 +228,9 @@ export class Production {
         const reason = e instanceof Error ? e.message : String(e);
         this.store.mutate(course.id, c => {
           const batch = c.batches!.find(b => b.id === this.batchIds.get(course))!;
-          batch.pages.find(p => p.slide.id === slide.id)!.error = reason;
+          const page = batch.pages.find(p => p.slide.id === slide.id)!;
+          page.durationMs = Math.round(performance.now() - pageStart);
+          page.error = reason;
         });
         failures.push(`${slide.title}：${reason}`);
       }

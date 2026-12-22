@@ -43,7 +43,7 @@
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
 }
-.batch-media > div {
+.batch-media > div:not(.pager) {
   display: grid;
   align-content: start;
   gap: 5px;

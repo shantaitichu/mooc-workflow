@@ -1,3 +1,4 @@
+import { Paged } from './Pagination';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { Scissors, Film, Repeat2, ScanLine, ZoomIn, ZoomOut, RefreshCw } from 'lucide-react';
 import type { Asset, MotionCut } from '../shared/types';
@@ -405,11 +406,11 @@ export function MotionTrim({
         </div>
         {suggestions.length > 0 && (
           <div className="cut-suggestions" aria-label="识别到的选段">
-            {suggestions.map((cut, i) => (
+            <Paged label="推荐动作" rows={suggestions} size={6}>{(cut, i) => (
               <button key={i} onClick={() => choose(cut)}>
                 {cut.name} · {timecode(cut.startMs)}–{timecode(cut.endMs)}
               </button>
-            ))}
+            )}</Paged>
           </div>
         )}
         {error && <small role="alert">{error}</small>}

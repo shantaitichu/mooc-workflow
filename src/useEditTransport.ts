@@ -89,7 +89,7 @@ export function useEditTransport(
     if (!enabled || !range || !courseId) return;
     const limit = Math.min(range.end, total);
     let disposed = false,
-      timer: ReturnType<typeof setInterval> | undefined;
+      timer = 0;
     let media: HTMLAudioElement | undefined, prepared: HTMLAudioElement | undefined;
     function release(a?: HTMLAudioElement) {
       if (a) {
@@ -102,7 +102,7 @@ export function useEditTransport(
       }
     }
     function clear() {
-      clearInterval(timer);
+      cancelAnimationFrame(timer);
       release(media);
       media = undefined;
       sound.current = null;
@@ -131,10 +131,14 @@ export function useEditTransport(
       if (disposed) return;
       if (!span.assetId) {
         const origin = performance.now();
-        timer = setInterval(() => {
+        const tick = () => {
+          if (disposed) return;
           const t = at + performance.now() - origin;
-          t >= end ? start(end) : show(t);
-        }, 32);
+          if (t >= end) return void start(end);
+          show(t);
+          timer = requestAnimationFrame(tick);
+        };
+        timer = requestAnimationFrame(tick);
         return;
       }
       const url = api.mediaUrl(courseId!, span.assetId);
@@ -166,11 +170,16 @@ export function useEditTransport(
           .play()
           .then(() => {
             if (disposed || media !== a) return;
-            timer = setInterval(() => {
-              if (a.seeking) return;
-              const t = span.start + a.currentTime * 1000 - span.offset;
-              t >= end ? start(end) : show(Math.max(at, t));
-            }, 32);
+            const tick = () => {
+              if (disposed || media !== a) return;
+              if (!a.seeking) {
+                const t = span.start + a.currentTime * 1000 - span.offset;
+                if (t >= end) return void start(end);
+                show(Math.max(at, t));
+              }
+              timer = requestAnimationFrame(tick);
+            };
+            timer = requestAnimationFrame(tick);
           })
           .catch(fail);
       }
