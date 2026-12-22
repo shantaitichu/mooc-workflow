@@ -560,7 +560,9 @@ export class Production {
             await restoreDriverAlpha(await this.media.ffmpeg(), output, alphaSource, cursor, actorFile, signal);
             actorInfo = { ...await probe(actorFile, this.store.settings().ffprobePath), transparent: true };
             if (Math.abs((actorInfo.durationMs ?? 0) - cursor) > 80)
-              throw new Error('恢复透明通道后的 HeyGem 视频与口播时长不匹配。');
+              throw new Error(
+                `HeyGem 透明视频与口播时长不匹配。视频 ${actorInfo.durationMs ?? 0} 毫秒，口播 ${cursor} 毫秒，允许相差 80 毫秒。已保留口型结果，可重试本页。`,
+              );
           }
         } else {
           progress('为最终口型视频移除背景');

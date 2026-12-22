@@ -24,6 +24,10 @@ export const alphaEncode = [
   '-threads',
   '4',
 ];
+// Some FFmpeg builds omit the last frame's duration after trim/setpts or alphamerge.
+// Concat then puts the next clip on the previous clip's last timestamp. Set the
+// encoder clock explicitly, only for generated tracks already sampled at 25 fps.
+const trackEncode = ['-r:v', '25', '-fps_mode:v', 'cfr', ...alphaEncode];
 // All WebM assets produced by the workbench use VP9. Its native FFmpeg decoder discards the auxiliary alpha stream.
 export function actorInput(file: string, codec?: string) {
   const videoCodec = codec ?? (path.extname(file).toLowerCase() === '.webm' ? 'vp9' : '');
@@ -168,7 +172,7 @@ export async function restoreDriverAlpha(
   await run(ffmpeg, [
     '-y', '-v', 'error', '-i', video, ...(mask.loop ? ['-stream_loop', '-1'] : []),
     ...actorInput(mask.file, mask.codec), '-filter_complex', filter, '-map', '[out]',
-    '-frames:v', String(Math.max(1, Math.round(durationMs / 40))), ...alphaEncode, output,
+    '-frames:v', String(Math.max(1, Math.round(durationMs / 40))), ...trackEncode, output,
   ], { timeoutMs: 900000, signal });
   if (!await hasMatte(ffmpeg, output, durationMs, 'vp9', mask.sampleMs))
     throw new Error('HeyGem 成片未保留参考人物的透明通道，请核查参考视频。');
@@ -221,7 +225,7 @@ export async function actorTrack(
     const file = path.join(dir, parts.length + '.webm');
     await run(
       ffmpeg,
-      [...args, '-filter_complex', filter, '-map', '[out]', '-frames:v', String(count), ...alphaEncode, file],
+      [...args, '-filter_complex', filter, '-map', '[out]', '-frames:v', String(count), ...trackEncode, file],
       { signal, timeoutMs: 900000 },
     );
     parts.push(file);
