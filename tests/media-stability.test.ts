@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -135,12 +136,21 @@ test('44.1 kHz input, sample padding, page pauses and repeated AAC joins stay on
   assert.deepEqual(readFileSync(target), original);
 });
 
-test('workstation tools are copied as a verified pair, independent of later path changes', (t) => {
+test('workstation tools are copied as a verified pair, independent of later path changes', async (t) => {
   if (!ff || !probe || process.platform !== 'win32') return t.skip('Windows standalone tools required');
   const root = temp(t)('');
   const pinned = pinTools(root, { FFMPEG_PATH: ff, FFPROBE_PATH: probe });
   assert.deepEqual(pinnedTools(root), pinned);
   assert.notEqual(pinned.FFMPEG_PATH, ff);
-  writeFileSync(pinned.FFPROBE_PATH, 'broken');
+  // Windows can briefly hold the test executable open after its version check.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      writeFileSync(pinned.FFPROBE_PATH, 'broken');
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EBUSY' || attempt >= 20) throw error;
+      await delay(250);
+    }
+  }
   assert.throws(() => pinnedTools(root), /校验失败/);
 });
