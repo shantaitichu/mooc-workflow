@@ -253,7 +253,7 @@ async function main() {
         filters: [{ name: '慕课工程', extensions: ['mooc'] }],
       });
       if (result.canceled) return null;
-      const c = store.importArchive(result.filePaths[0]);
+      const c = store.importArchive(result.filePaths[0], cloud.account?.id ?? 'local');
       changed();
       return c;
     },

@@ -1613,9 +1613,7 @@ export default function App() {
                   {view === 'speaker'
                     ? '一次建立档案，让每堂课都保持熟悉的声音与形象。'
                     : view === 'motions'
-                      ? (localPresenter
-                          ? '用文字描述动作，预览与待机的衔接，验收后加入动作库。'
-                          : '管理动作素材，设置关键帧后即可在课程中编排。')
+                      ? (course ? '「' + course.speaker.name + '」的已入库动作在使用同一档案的课程间共享，每门课单独编排。' : '选择课程后管理讲师动作。')
                       : view === 'tasks'
                         ? '查看生成进度，恢复中断任务，保留每一次完成的素材。'
                         : view === 'billing'
@@ -1646,6 +1644,7 @@ export default function App() {
                 <section className="card lecturer-assets">
                   <h2>讲师资料</h2>
                   <SpeakerLibrary
+                    key={state.account?.id ?? 'local'}
                     course={course}
                     disabled={dirty || !!busy}
                     loaded={(c) => {

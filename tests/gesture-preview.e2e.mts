@@ -41,6 +41,10 @@ store.mutate(course.id, c => {
     reviewed: false, preset: 'explain', loopable: false, startPose: 'idle', endPose: 'idle', createdAt: c.createdAt,
   });
 });
+store.saveSpeaker(course.id, 'local');
+const sibling = store.loadSpeaker(store.create('同一讲师的另一节课').id, course.speaker.id, 'local');
+assert.equal(sibling.speaker.motions.length, 0);
+store.mutate(sibling.id, c => { c.speaker.idleAssetId = c.speaker.videoAssetId; });
 store.close();
 const app = await _electron.launch({
   args: ['.'], env: { ...process.env, MOOC_DATA_DIR: data, MOOC_HEADLESS: '1', MOOC_DEV_URL: '' },
@@ -52,6 +56,8 @@ try {
   const noCutEditor = async () => {
     assert.doesNotMatch(await page.locator('.secondary-page').innerText(), /人物动作视频|选段|去动作素材剪辑/);
   };
+  const switchCourse = page.getByLabel('切换课程');
+  await switchCourse.selectOption(course.id);
   await button('动作素材').click();
   await button('先设置透明待机视频').waitFor();
   await noCutEditor();
@@ -87,6 +93,13 @@ try {
   await page.waitForFunction(() => document.querySelector<HTMLInputElement>('.motion-anchor input')?.value === '1.24');
   await button('导入成品动作').click();
   await page.getByText('片段已加入动作库。').waitFor();
+  await switchCourse.selectOption(sibling.id);
+  await page.getByText('片段已加入动作库。').waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: /讲师动作库.*2 段/ }).waitFor();
+  assert.equal(await page.getByLabel('动作关键帧（素材内秒）').first().inputValue(), '1.24');
+  await button('预览待机衔接').click();
+  await preview.locator('video').waitFor();
+  await preview.getByRole('button', { name: '关闭' }).click();
   const check = new WorkspaceStore(dir);
   try {
     const saved = check.get(course.id).speaker;

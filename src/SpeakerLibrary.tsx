@@ -20,10 +20,16 @@ export function SpeakerLibrary({
       .speakerLibrary()
       .then(setItems)
       .catch((e) => error(e.message));
-  }, [course.id]);
+  }, [course.id, course.speaker.id]);
+  const saved = items.find(item => item.id === course.speaker.id);
   return (
     <div className="speaker-library">
       <h3>跨课程讲师库</h3>
+      <p className="subtle-note">
+        {saved
+          ? '正在使用「' + saved.name + '」。已入库动作会自动同步到使用这份档案的其他课程。'
+          : '先保存一份讲师档案，再到其他课程选择这份档案并点击「使用档案」，即可共享动作。'}
+      </p>
       <div className="two-fields">
         <PagedSelect name="讲师库" value={selected} onChange={(e) => setSelected(e.target.value)}>
           <option value="">选择已保存讲师</option>
@@ -55,14 +61,14 @@ export function SpeakerLibrary({
             .then(() => api.speakerLibrary())
             .then((list) => {
               setItems(list);
-              error('讲师已保存，其他课程可在当前账号下复用。');
+              error('讲师档案已保存，后续入库的动作会自动共享。');
             })
             .catch((e) => error(e.message));
         }}
       >
-        将当前讲师保存到素材库
+        {saved ? '更新讲师档案' : '将当前讲师保存到素材库'}
       </button>
-      <p className="subtle-note">先保存当前工程。仅当前账号可见。</p>
+      <p className="subtle-note">仅当前账号可见。{disabled && '请先保存当前工程并等待操作结束。'}</p>
     </div>
   );
 }

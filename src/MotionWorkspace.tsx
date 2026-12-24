@@ -90,7 +90,10 @@ export function MotionWorkspace({
     ).length;
     if (
       !window.confirm(
-        '删除「' + motion.name + '」？' + (count ? '这会同时移除 ' + count + ' 页中的动作标记。' : ''),
+        (motion.reviewed
+          ? '从讲师动作库删除「' + motion.name + '」？所有使用该档案的课程都会移除此动作。'
+          : '删除本课样片「' + motion.name + '」？') +
+          (count ? '同时移除本课 ' + count + ' 页中的动作标记。' : ''),
       )
     )
       return;
@@ -149,7 +152,7 @@ export function MotionWorkspace({
             </label>
           </div>
           <footer>
-            <span>4 秒 · 25 帧/秒 · 透明背景 · 无声 · 生成后先验收
+            <span>4 秒 · 25 帧/秒 · 透明背景 · 无声 · 验收后跨课共享
               {idle?.info.width === 960 && idle.info.height === 960 && ' · 原生 960 × 960'}
             </span>
             <button
@@ -190,7 +193,7 @@ export function MotionWorkspace({
         <section className="motion-shelf" aria-label="待验收动作">
           <header>
             <h2>
-              待验收动作 <small>{pending.length} 段</small>
+              待验收动作 <small>仅本课 · {pending.length} 段</small>
             </h2>
           </header>
           <div className="motion-card-grid">
@@ -244,7 +247,7 @@ export function MotionWorkspace({
       <section className="motion-shelf" aria-label="动作库">
         <header>
           <h2>
-            <Clapperboard size={18} /> 动作库 <small>{available.length} 段</small>
+            <Clapperboard size={18} /> 讲师动作库 <small>{available.length} 段</small>
           </h2>
           <button
             className="button"
@@ -266,6 +269,9 @@ export function MotionWorkspace({
             去课程编排 <ArrowRight size={14} />
           </button>
         </header>
+        <p className="motion-sharing-note">
+          动作名称、关键帧和循环设置随讲师档案同步。生成的动作只在待机视频匹配时可用。
+        </p>
         {available.length ? (
           <div className="motion-card-grid">
             <Paged label="可用动作" rows={available} size={6}>

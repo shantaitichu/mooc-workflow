@@ -481,7 +481,7 @@ export function EditTimeline({
       <footer>
         <section className="course-motion-library" aria-label="课程可用动作">
           <div className="course-motion-heading">
-            <strong>动作库</strong>
+            <strong>讲师动作库</strong>
             <small>
               {lib.length
                 ? '拖到人物动作轨，或点击插入播放头位置'

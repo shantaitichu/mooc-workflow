@@ -1,3 +1,4 @@
+import { courseTarget, motionsChanged, profileMedia, syncMotions, type MotionTarget, type SpeakerRecord } from './speaker-motions';
 import { mergeCourse, withProgress } from '../shared/course-draft';
 import { fileDigest } from '../shared/media-tools';
 import { pageSize, recordTask } from '../shared/task-time';
@@ -52,8 +53,10 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS remote_jobs(key TEXT PRIMARY KEY,job_id TEXT NOT NULL,input_hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS speaker_links(course_id TEXT NOT NULL,speaker_id TEXT NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(course_id,speaker_id));
       CREATE TABLE IF NOT EXISTS speakers(id TEXT NOT NULL,owner TEXT NOT NULL,name TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(id,owner));
     `);
+    this.seedSpeakerMotions();
     // Seed once. A deleted shared preset can still be present in an old course snapshot.
     if (this.secret('layout-library') === undefined) {
       this.db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('layout-library',?)")
@@ -89,7 +92,102 @@ export class WorkspaceStore {
   layoutLibrary(): LayoutPreset[] {
     return JSON.parse(this.secret('layout-library') ?? '[]');
   }
-  save(incoming: Course, trusted = false, layoutChange?: LayoutChange): Course {
+  private writeVersion(before: Course, after: Course) {
+    this.db.prepare('INSERT OR IGNORE INTO versions(course_id,revision,data) VALUES(?,?,?)')
+      .run(before.id, before.revision, JSON.stringify({ ...before, batches: undefined }));
+    this.db.prepare('UPDATE courses SET data=? WHERE id=?').run(JSON.stringify(after), after.id);
+  }
+
+  // Links belong to the workspace, not to portable course documents or renderer input.
+  private speakerOwner(course: Course): string {
+    const row = this.db.prepare('SELECT owner FROM speaker_links WHERE course_id=? AND speaker_id=?')
+      .get(course.id, course.speaker.id) as { owner: string } | undefined;
+    return row?.owner ?? '';
+  }
+
+  private linkSpeaker(course: Course, owner: string) {
+    this.db.prepare('INSERT OR REPLACE INTO speaker_links(course_id,speaker_id,owner) VALUES(?,?,?)')
+      .run(course.id, course.speaker.id, owner);
+  }
+
+  private speakerRecord(speakerId: string, owner: string): SpeakerRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM speakers WHERE id=? AND owner=?').get(speakerId, owner) as
+      { data: string } | undefined;
+    return row && JSON.parse(row.data);
+  }
+
+  private speakerFolder(speakerId: string, owner: string) {
+    if (!/^[a-f0-9-]{36}$/.test(speakerId)) throw new Error('讲师标识无效');
+    return inside(this.root, 'speakers/' + fingerprint(owner) + '/' + speakerId);
+  }
+
+  private syncSpeaker(speakerId: string, owner: string, incoming?: Course, before?: Course, initial = false) {
+    const library = owner ? this.speakerRecord(speakerId, owner) : undefined;
+    const records = this.db.prepare(
+      "SELECT c.id, c.data FROM courses c LEFT JOIN speaker_links l ON l.course_id=c.id AND l.speaker_id=? " +
+      "WHERE c.archived=0 AND c.id<>? AND json_extract(c.data,'$.speaker.id')=? " +
+      "AND coalesce(l.owner,'')=? ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.id",
+    ).all(speakerId, incoming?.id ?? '', speakerId, owner) as { id: string; data: string }[];
+    if (!library && !records.length) return;
+    const targets: MotionTarget[] = records.map(({ data }) => {
+      const course = readCourse(data);
+      return courseTarget(course, this.courseRoot(course.id));
+    });
+    if (library) {
+      const target = { ...library, folder: this.speakerFolder(speakerId, owner) };
+      if (initial) targets.push(target);
+      else targets.unshift(target);
+    }
+    if (incoming) targets.push(courseTarget(incoming, this.courseRoot(incoming.id)));
+    const modified = syncMotions(targets, before && incoming ? { before, after: incoming } : undefined);
+    for (const { course, profile, assets } of modified) {
+      if (!course) {
+        this.db.prepare('UPDATE speakers SET data=? WHERE id=? AND owner=?')
+          .run(JSON.stringify({ profile, assets: profileMedia(profile, assets) }), speakerId, owner);
+      } else if (course !== incoming) {
+        // Preserve the user's course order. Only an actual library change advances the revision.
+        const prev = readCourse(records.find(r => r.id === course.id)!.data);
+        course.revision++;
+        this.writeVersion(prev, course);
+      }
+    }
+  }
+
+  private seedSpeakerMotions() {
+    if (this.secret('speaker-motions-v1')) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const courses = this.db.prepare("SELECT id, json_extract(data,'$.speaker.id') AS speaker FROM courses WHERE archived=0")
+        .all() as { id: string; speaker: string }[];
+      for (const speaker of new Set(courses.map(c => c.speaker))) {
+        const owners = this.speakersForId(speaker);
+        // Older desktops also cached the same profile under 'local' before login.
+        // Never merge multiple named accounts just because their profiles have the same ID.
+        const accounts = owners.filter(o => o !== 'local');
+        const owner = accounts.length === 1 ? accounts[0] : owners.length === 1 ? owners[0] : '';
+        if (owner) {
+          for (const c of courses.filter(c => c.speaker === speaker)) {
+            this.db.prepare('INSERT OR IGNORE INTO speaker_links(course_id,speaker_id,owner) VALUES(?,?,?)')
+              .run(c.id, speaker, owner);
+          }
+        }
+        this.syncSpeaker(speaker, owner, undefined, undefined, true);
+      }
+      this.setSecret('speaker-motions-v1', '1');
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      // A missing legacy clip must not keep the workbench from opening. Retry next launch.
+      console.warn('旧版讲师动作同步未完成', error);
+    }
+  }
+
+  private speakersForId(speakerId: string) {
+    const rows = this.db.prepare('SELECT owner FROM speakers WHERE id=?').all(speakerId) as { owner: string }[];
+    return rows.map(row => row.owner);
+  }
+
+  save(incoming: Course, trusted = false, layoutChange?: LayoutChange, binding?: 'restore' | { owner: string }): Course {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const current = this.get(incoming.id);
@@ -108,10 +206,10 @@ export class WorkspaceStore {
         const library = updateLayoutLibrary(this.layoutLibrary(), course, layoutChange);
         this.setSecret('layout-library', JSON.stringify(library));
       }
-      this.db
-        .prepare('INSERT OR IGNORE INTO versions(course_id,revision,data) VALUES(?,?,?)')
-        .run(current.id, current.revision, JSON.stringify({ ...current, batches: undefined }));
-      this.db.prepare('UPDATE courses SET data=? WHERE id=?').run(JSON.stringify(course), course.id);
+      if (binding && binding !== 'restore') this.linkSpeaker(course, binding.owner);
+      if (binding || motionsChanged(current, course))
+        this.syncSpeaker(course.speaker.id, this.speakerOwner(course), course, binding ? undefined : current);
+      this.writeVersion(current, course);
       this.db.exec('COMMIT');
       return course;
     } catch (e) {
@@ -137,6 +235,8 @@ export class WorkspaceStore {
         copyFileSync(inside(source, relative), target);
       }
       this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(copy.id, JSON.stringify(copy));
+      const owner = this.speakerOwner(current);
+      if (owner && current.speaker.id === copy.speaker.id) this.linkSpeaker(copy, owner);
       return copy;
     } catch (error) {
       rmSync(root, { recursive: true, force: true });
@@ -162,7 +262,7 @@ export class WorkspaceStore {
     if (!old) throw new Error('历史版本不存在');
     return this.save(
       { ...old, batches: current.batches, revision: current.revision, assets: current.assets, artifacts: current.artifacts },
-      true,
+      true, undefined, 'restore',
     );
   }
   archive(id: string) {
@@ -176,41 +276,60 @@ export class WorkspaceStore {
     }>;
   }
   saveSpeaker(courseId: string, owner: string) {
-    const course = this.get(courseId);
-    const profile = course.speaker;
-    const ids = [
-      profile.imageAssetId,
-      profile.originalPortraitId,
-      profile.idleAssetId,
-      profile.videoAssetId,
-      profile.voiceAssetId,
-      ...profile.motions.map((m) => m.assetId),
-      ...(profile.savedCuts ?? []).map((cut) => cut.sourceId),
-    ].filter(Boolean);
-    const assets = course.assets.filter((a) => ids.includes(a.id));
-    const dir = inside(this.root, `speakers/${fingerprint(owner)}/${profile.id}`);
-    mkdirSync(dir, { recursive: true });
-    for (const asset of assets)
-      copyFileSync(this.assetPath(courseId, asset.id), path.join(dir, path.basename(asset.relativePath)));
-    this.db
-      .prepare(
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const course = this.get(courseId);
+      const profile = structuredClone(course.speaker);
+      // Keep reviewed actions in the shared profile, including other idle variants.
+      // Pending samples are private to the course where they were generated.
+      profile.motions = profile.motions.filter(m => m.reviewed);
+      const assets = profileMedia(profile, course.assets);
+      const dir = this.speakerFolder(profile.id, owner);
+      mkdirSync(dir, { recursive: true });
+      for (const a of assets) {
+        const dest = path.join(dir, path.basename(a.relativePath));
+        if (!existsSync(dest) || fileDigest(dest) !== a.sha256)
+          copyFileSync(inside(this.courseRoot(courseId), a.relativePath), dest);
+      }
+      const saved = this.speakerRecord(profile.id, owner);
+      if (saved) {
+        // Keep idle variants that were not loaded into the course being saved.
+        const known = new Set(profile.motions.map(m => m.id));
+        const extra = saved.profile.motions.filter(m => m.reviewed && !known.has(m.id));
+        const files = new Set(extra.map(m => m.assetId));
+        profile.motions.push(...extra);
+        assets.push(...saved.assets.filter(a => files.has(a.id) && !assets.some(x => x.id === a.id)));
+      } else if (!this.speakersForId(profile.id).length) {
+        // Draft copies made before the first profile save share its original identity.
+        this.db.prepare(
+          "INSERT OR IGNORE INTO speaker_links(course_id,speaker_id,owner) " +
+          "SELECT id,?,? FROM courses WHERE archived=0 AND json_extract(data,'$.speaker.id')=?",
+        ).run(profile.id, owner, profile.id);
+      }
+      this.db.prepare(
         'INSERT INTO speakers(id,owner,name,data) VALUES(?,?,?,?) ON CONFLICT(id,owner) DO UPDATE SET name=excluded.name,data=excluded.data',
-      )
-      .run(profile.id, owner, profile.name, JSON.stringify({ profile, assets }));
+      ).run(profile.id, owner, profile.name, JSON.stringify({ profile, assets }));
+      this.linkSpeaker(course, owner);
+      this.syncSpeaker(profile.id, owner);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   loadSpeaker(courseId: string, speakerId: string, owner: string): Course {
-    const row = this.db.prepare('SELECT data FROM speakers WHERE id=? AND owner=?').get(speakerId, owner) as
-      { data: string } | undefined;
-    if (!row) throw new Error('当前账号无权使用此讲师');
-    const { profile, assets } = JSON.parse(row.data) as { profile: Course['speaker']; assets: Asset[] };
+    const saved = this.speakerRecord(speakerId, owner);
+    if (!saved) throw new Error('当前账号无权使用此讲师');
+    const { profile, assets } = saved;
+    const current = this.get(courseId);
+    const same = current.speaker.id === speakerId && this.speakerOwner(current) === owner;
+    const idle = assets.find(a => a.id === profile.idleAssetId)?.sha256;
+    profile.motions = profile.motions.filter(m => m.reviewed && (m.origin === 'local' || m.idleHash === idle));
     const mapped = new Map<string, string>();
-    for (const asset of assets.filter((a) => String(a.kind) !== 'authorization')) {
+    for (const asset of profileMedia(profile, assets)) {
       const added = this.addAsset(
         courseId,
-        inside(
-          this.root,
-          `speakers/${fingerprint(owner)}/${profile.id}/${path.basename(asset.relativePath)}`,
-        ),
+        path.join(this.speakerFolder(speakerId, owner), path.basename(asset.relativePath)),
         asset.kind,
         asset.info,
         asset.name,
@@ -229,11 +348,15 @@ export class WorkspaceStore {
     if (profile.savedCuts) {
       profile.savedCuts = profile.savedCuts.map((cut) => ({ ...cut, sourceId: mapped.get(cut.sourceId)! }));
     }
-    return this.mutate(courseId, (c) => {
-      c.speaker = { ...profile };
-      for (const key of ['authorization', 'authorized', 'authorizationAssetId'])
-        delete (c.speaker as unknown as Record<string, unknown>)[key];
-    });
+    const course = this.get(courseId);
+    if (same) {
+      const ids = new Set(profile.motions.map(m => m.id));
+      profile.motions.push(...course.speaker.motions.filter(m => !ids.has(m.id)));
+    }
+    course.speaker = profile;
+    for (const key of ['authorization', 'authorized', 'authorizationAssetId'])
+      delete (course.speaker as unknown as Record<string, unknown>)[key];
+    return this.save(course, true, undefined, { owner });
   }
   courseRoot(id: string): string {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('无效的课程标识');
@@ -400,7 +523,7 @@ export class WorkspaceStore {
     entries['render-manifest.json'] = strToU8(JSON.stringify(manifest));
     writeFileSync(output, zipSync(entries, { level: 0 }));
   }
-  importArchive(file: string): Course {
+  importArchive(file: string, owner = 'local'): Course {
     if (statSync(file).size > 2 * 1024 ** 3) throw new Error('工程包超过 2GB，请使用原工程目录备份。');
     let total = 0;
     const files = unzipSync(new Uint8Array(readFileSync(file)), {
@@ -448,6 +571,8 @@ export class WorkspaceStore {
     try {
       const library = importLayouts([course], this.layoutLibrary());
       this.setSecret('layout-library', JSON.stringify(library));
+      if (this.speakerRecord(course.speaker.id, owner)) this.linkSpeaker(course, owner);
+      this.syncSpeaker(course.speaker.id, this.speakerOwner(course), course);
       this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(course.id, JSON.stringify(course));
       this.db.exec('COMMIT');
     } catch (error) {
