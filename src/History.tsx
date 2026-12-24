@@ -4,10 +4,12 @@ import type { Course, VersionSummary } from '../shared/types';
 import { api } from './api';
 export function History({
   course,
+  disabled,
   restored,
   error,
 }: {
   course: Course;
+  disabled: boolean;
   restored: (c: Course) => void;
   error: (message: string) => void;
 }) {
@@ -38,7 +40,8 @@ export function History({
       </PagedSelect>
       <button
         className="button"
-        disabled={!selected}
+        disabled={disabled || !selected}
+        title={disabled ? '请先保存当前更改并等待操作完成' : undefined}
         onClick={() => {
           void api
             .restoreVersion(course.id, Number(selected))

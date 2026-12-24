@@ -348,6 +348,7 @@ export interface DesktopAPI {
   previewColor(x: number, y: number): Promise<string>;
   createCourse(title: string): Promise<Course>;
   renameCourse(id: string, title: string): Promise<Course>;
+  saveDraftCopy(course: Course): Promise<Course>;
   saveCourse(course: Course, layoutChange?: LayoutChange): Promise<Course>;
   history(courseId: string): Promise<VersionSummary[]>;
   taskPage(page: number): Promise<PageResult<LocalTask>>;

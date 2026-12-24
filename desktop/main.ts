@@ -156,6 +156,11 @@ async function main() {
       changed();
       return renamed;
     },
+    saveDraftCopy: (value: unknown) => {
+      const copy = store.saveDraftCopy(courseSchema.parse(value) as Course);
+      changed();
+      return copy;
+    },
     saveCourse: (value: unknown, change?: unknown) => {
       const c = courseSchema.parse(value) as Course;
       const layout = z.object({ action: z.enum(['save', 'delete']), id: z.string().min(1).max(100) }).optional().parse(change);

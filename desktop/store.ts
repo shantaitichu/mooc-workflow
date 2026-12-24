@@ -1,3 +1,4 @@
+import { mergeCourse, withProgress } from '../shared/course-draft';
 import { fileDigest } from '../shared/media-tools';
 import { pageSize, recordTask } from '../shared/task-time';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +10,7 @@ import {
   existsSync,
   statSync,
   renameSync,
+  rmSync,
 } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -88,21 +90,20 @@ export class WorkspaceStore {
     return JSON.parse(this.secret('layout-library') ?? '[]');
   }
   save(incoming: Course, trusted = false, layoutChange?: LayoutChange): Course {
-    const current = this.get(incoming.id);
-    if (incoming.revision !== current.revision)
-      throw new Error('课程已在后台更新，请刷新后再保存；当前更改尚未写入。');
-    const course = this.forConnectedModels(structuredClone(incoming));
-    if (!trusted) {
-      course.batches = current.batches;
-      course.assets = current.assets;
-      course.artifacts = current.artifacts;
-      course.speaker.voiceIds = current.speaker.voiceIds;
-      course.speaker.voiceSignatures = current.speaker.voiceSignatures;
-    }
-    course.revision++;
-    course.updatedAt = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const current = this.get(incoming.id);
+      let course = this.forConnectedModels(structuredClone(incoming));
+      if (course.revision !== current.revision) {
+        if (trusted) throw new Error('课程已更新，本次后台写入已取消。');
+        const row = this.db.prepare('SELECT data FROM versions WHERE course_id=? AND revision=?')
+          .get(course.id, course.revision) as { data: string } | undefined;
+        course = mergeCourse(row && this.forConnectedModels(readCourse(row.data)), course, current);
+      } else if (!trusted) {
+        course = withProgress(course, current);
+      }
+      course.revision = current.revision + 1;
+      course.updatedAt = new Date().toISOString();
       if (layoutChange) {
         const library = updateLayoutLibrary(this.layoutLibrary(), course, layoutChange);
         this.setSecret('layout-library', JSON.stringify(library));
@@ -112,11 +113,35 @@ export class WorkspaceStore {
         .run(current.id, current.revision, JSON.stringify({ ...current, batches: undefined }));
       this.db.prepare('UPDATE courses SET data=? WHERE id=?').run(JSON.stringify(course), course.id);
       this.db.exec('COMMIT');
+      return course;
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;
     }
-    return course;
+  }
+  saveDraftCopy(draft: Course): Course {
+    const current = this.get(draft.id);
+    const copy = this.forConnectedModels(withProgress(draft, current));
+    copy.id = randomUUID();
+    copy.title = draft.title.slice(0, 190) + '（编辑副本）';
+    copy.revision = 0;
+    copy.createdAt = copy.updatedAt = new Date().toISOString();
+    const source = this.courseRoot(current.id);
+    const root = this.courseRoot(copy.id);
+    mkdirSync(root);
+    try {
+      // Only use paths from the stored course. The renderer cannot choose files to copy.
+      for (const relative of [...current.assets.map(a => a.relativePath), ...this.renderFiles(current)]) {
+        const target = inside(root, relative);
+        mkdirSync(path.dirname(target), { recursive: true });
+        copyFileSync(inside(source, relative), target);
+      }
+      this.db.prepare('INSERT INTO courses(id,data) VALUES(?,?)').run(copy.id, JSON.stringify(copy));
+      return copy;
+    } catch (error) {
+      rmSync(root, { recursive: true, force: true });
+      throw error;
+    }
   }
   mutate(id: string, change: (course: Course) => void): Course {
     const c = this.get(id);
@@ -328,6 +353,18 @@ export class WorkspaceStore {
       )
       .run(key, jobId, hash);
   }
+  private *renderFiles(course: Course) {
+    for (const hash of new Set(
+      course.artifacts.filter((a) => a.stage === 'composition').map((a) => a.fingerprint),
+    )) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+      for (const name of ['page.wav', 'presenter.webm', 'presenter.mp4', 'cues.json']) {
+        const relative = `renders/${hash}/${name}`,
+          file = inside(this.courseRoot(course.id), relative);
+        if (existsSync(file)) yield relative;
+      }
+    }
+  }
   exportArchive(id: string, output: string) {
     const course = this.get(id);
     const voiceSignatures = { ...course.speaker.voiceSignatures };
@@ -355,19 +392,10 @@ export class WorkspaceStore {
     for (const asset of course.assets)
       entries[asset.relativePath] = new Uint8Array(readFileSync(this.assetPath(id, asset.id)));
     const manifest: Record<string, string> = {};
-    for (const hash of new Set(
-      course.artifacts.filter((a) => a.stage === 'composition').map((a) => a.fingerprint),
-    )) {
-      if (!/^[a-f0-9]{64}$/.test(hash)) continue;
-      for (const name of ['page.wav', 'presenter.webm', 'presenter.mp4', 'cues.json']) {
-        const relative = `renders/${hash}/${name}`,
-          file = inside(this.courseRoot(id), relative);
-        if (existsSync(file)) {
-          const bytes = readFileSync(file);
-          entries[relative] = bytes;
-          manifest[relative] = createHash('sha256').update(bytes).digest('hex');
-        }
-      }
+    for (const relative of this.renderFiles(course)) {
+      const bytes = readFileSync(inside(this.courseRoot(id), relative));
+      entries[relative] = bytes;
+      manifest[relative] = createHash('sha256').update(bytes).digest('hex');
     }
     entries['render-manifest.json'] = strToU8(JSON.stringify(manifest));
     writeFileSync(output, zipSync(entries, { level: 0 }));

@@ -1,3 +1,4 @@
+import { draftConflict, withProgress } from '../shared/course-draft';
 import { Duration, Paged, PagedRows, PagedSelect, Pager, RemotePage, usePages } from './Pagination';
 import { TimelineWorkspace } from './TimelineWorkspace';
 import { LocalModelSettings, useModelLibrary, weightName } from './LocalModelLibrary';
@@ -199,9 +200,10 @@ export default function App() {
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   const courseRef = useRef<Course | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
-  const [dialog, setDialog] = useState<'create' | 'rename' | 'generate' | 'retake' | 'export' | 'help' | null>(null);
+  const [dialog, setDialog] = useState<'create' | 'rename' | 'generate' | 'retake' | 'export' | 'help' | 'conflict' | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [renameTitle, setRenameTitle] = useState('');
   const [sampleId, setSampleId] = useState<string>();
@@ -283,20 +285,7 @@ export default function App() {
       if (current && next?.id === current.id && next.revision < current.revision) return current;
       if (!current || !dirtyRef.current) return next;
       if (!next || next.id !== current.id) return current;
-      const merged = {
-        ...current,
-        title: next.title,
-        revision: next.revision,
-        assets: next.assets,
-        artifacts: next.artifacts,
-        batches: next.batches,
-        speaker: { ...current.speaker, voiceIds: next.speaker.voiceIds,
-          motions: current.speaker.id !== next.speaker.id ? current.speaker.motions : [
-            ...current.speaker.motions,
-            ...next.speaker.motions.filter(m=>m.h3Prompt && !current.speaker.motions.some(old=>old.id===m.id)),
-          ],
-        },
-      };
+      const merged = withProgress(current, next);
       return result.capabilities.localModels?.length ? withLocalPresenter(merged) : merged;
     });
   }
@@ -371,19 +360,38 @@ export default function App() {
     try {
       await fn();
     } catch (e) {
-      setToast(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      if (dirtyRef.current && message.includes(draftConflict)) setDialog('conflict');
+      else setToast(message);
     } finally {
       setBusy('');
     }
   }
+  async function persist(write: () => Promise<Course>) {
+    setSaving(true);
+    try {
+      const saved = await write();
+      setCourse(saved);
+      courseRef.current = saved;
+      dirtyRef.current = false;
+      setDirty(false);
+      return saved;
+    } finally {
+      setSaving(false);
+    }
+  }
   async function save() {
-    if (!courseRef.current) return;
-    const saved = await api.saveCourse(courseRef.current);
-    setCourse(saved);
-    courseRef.current = saved;
-    dirtyRef.current = false;
-    setDirty(false);
-    return saved;
+    const draft = courseRef.current;
+    if (draft) return persist(() => api.saveCourse(draft));
+  }
+  async function saveCopy() {
+    const draft = courseRef.current;
+    if (!draft) return;
+    const copy = await persist(() => api.saveDraftCopy(draft));
+    setDialog(null);
+    setView('editor');
+    setToast('已另存为「' + copy.title + '」，原课程保持不变。');
+    await refresh();
   }
   async function renameCourse() {
     if (!course || !renameTitle.trim()) return;
@@ -393,9 +401,10 @@ export default function App() {
       courses: current.courses.map((c) => c.id === saved.id && c.revision <= saved.revision ? saved : c),
     }));
     // Only the name was saved. Keep any draft script or layout edits and their dirty state.
-    setCourse((current) => current?.id === saved.id && current.revision <= saved.revision
-      ? { ...current, title: saved.title, revision: saved.revision, updatedAt: saved.updatedAt }
-      : current);
+    setCourse((current) => {
+      if (current?.id !== saved.id || current.revision > saved.revision) return current;
+      return dirtyRef.current ? { ...current, title: saved.title } : saved;
+    });
     setDialog(null);
   }
   async function beforeNative(fn: (c: Course) => Promise<void>) {
@@ -471,11 +480,7 @@ export default function App() {
     if (action === 'delete') detachLayout(draft, id);
     else applyLayout(draft, draft.slides.find(s => s.id === slide.id)!, { id, name, settings: options });
     void act('保存版式', async () => {
-      const saved = await api.saveCourse(draft, { action: action === 'delete' ? 'delete' : 'save', id });
-      setCourse(saved);
-      courseRef.current = saved;
-      dirtyRef.current = false;
-      setDirty(false);
+      await persist(() => api.saveCourse(draft, { action: action === 'delete' ? 'delete' : 'save', id }));
       setPresetName('');
       await refresh();
       setToast(action === 'delete' ? '已删除共享版式。' : `「${name}」已保存，所有课程均可使用。`);
@@ -563,7 +568,7 @@ export default function App() {
           </div>
         </div>
       </aside>
-      <main className="main">
+      <main className="main" inert={saving}>
         <header className="topbar">
           <div className="breadcrumbs">
             我的课程
@@ -1515,6 +1520,7 @@ export default function App() {
                       ) : (
                         <div className="inspector-content">
                           <History
+                            disabled={dirty || !!busy}
                             course={course}
                             restored={(c) => {
                               setCourse(c);
@@ -2041,7 +2047,10 @@ export default function App() {
                           ) : (
                             <Button
                               onClick={() => {
-                                setCourse(state.courses.find((c) => c.id === t.courseId));
+                                if (course?.id !== t.courseId) {
+                                  if (dirty) return setToast('请先保存当前更改再切换课程。');
+                                  setCourse(state.courses.find((c) => c.id === t.courseId));
+                                }
                                 setView(t.kind==='gesture' ? 'motions' : 'editor');
                               }}
                             >
@@ -2261,6 +2270,7 @@ export default function App() {
                   <Button
                     onClick={() =>
                       void act('恢复工程', async () => {
+                        if (dirty) await save();
                         const c = await api.restoreProject();
                         if (c) {
                           await refresh();
@@ -2395,6 +2405,18 @@ export default function App() {
             <X size={16} />
           </button>
         </div>
+      )}
+      {dialog === 'conflict' && course && (
+        <Modal title="课程有其他修改" close={() => { if (!busy) setDialog(null); }}>
+          <p>无法安全合并「{course.title}」的两个版本。你的编辑仍在窗口中，原课程没有被覆盖。</p>
+          <p className="subtle-note">另存副本会保留当前编辑并复制课程素材。保存成功后可直接关闭窗口。</p>
+          <div className="modal-actions">
+            <Button disabled={!!busy} onClick={() => setDialog(null)}>继续编辑</Button>
+            <Button primary disabled={!!busy} onClick={() => void act('另存副本', saveCopy)}>
+              另存为副本
+            </Button>
+          </div>
+        </Modal>
       )}
       {dialog === 'rename' && course && (
         <Modal title="重命名课程" close={() => { if (!busy) setDialog(null); }}>
@@ -2533,9 +2555,7 @@ export default function App() {
               disabled={!!busy || !productionPages.length || !!missingVoice}
               onClick={() =>
                 void act('提交任务', async () => {
-                  const saved = await api.saveCourse(productionCourse);
-                  setCourse(saved);
-                  setDirty(false);
+                  const saved = await persist(() => api.saveCourse(productionCourse));
                   await api.produce({
                     courseId: saved.id,
                     slideIds: productionPages.map((s) => s.id),

@@ -9,6 +9,7 @@ const api: DesktopAPI = {
   previewColor: (x, y) => call('previewColor', x, y),
   createCourse: (title) => call('createCourse', title),
   renameCourse: (id, title) => call('renameCourse', id, title),
+  saveDraftCopy: (course) => call('saveDraftCopy', course),
   saveCourse: (course, change) => call('saveCourse', course, change),
   removeCourse: (id) => call('removeCourse', id),
   history: (id) => call('history', id),

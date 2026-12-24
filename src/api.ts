@@ -91,6 +91,7 @@ function previewAPI(): DesktopAPI {
       }
       return course;
     },
+    saveDraftCopy: unsupported,
     saveCourse: async (course, change) => {
       const s = read();
       if (change) s.layoutLibrary = updateLayoutLibrary(s.layoutLibrary, course, change);
