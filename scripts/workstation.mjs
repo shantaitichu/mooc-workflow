@@ -1,3 +1,4 @@
+import { workstationBusy } from '../shared/workstation-busy.ts';
 import { pinTools, pinnedTools } from '../shared/media-tools.ts';
 import { createHash } from 'node:crypto';
 import { execFileSync, fork, spawn } from 'node:child_process';
@@ -35,6 +36,14 @@ function build() {
   const tools = mediaTools();
   const revision = head();
   if (readActive()?.revision === revision) return tools;
+  const config = existsSync('.env') ? parseEnv(readFileSync('.env','utf8')) : {};
+  const defer = () => {
+    if (!readActive() || !workstationBusy(root,{ ...config, ...process.env })) return false;
+    console.log('检测到正在制作的任务。已保留原工作台，任务结束后重新打开工作台即可应用更新。');
+    return true;
+  };
+  if (defer()) return tools;
+  const delayed = new Error('workstation busy');
   const lock = path.join(builds, 'building.pid');
   try {
     writeFileSync(lock, String(process.pid), { flag: 'wx' });
@@ -78,11 +87,13 @@ function build() {
       run(release, ['scripts/build-server.mjs']);
       ensureJoinHelper(root);
       if (head() !== revision) throw new Error('构建期间 Git 版本发生变化，请重试。');
+      if (defer()) throw delayed;
       writeFileSync(manifest + '.new', JSON.stringify({ revision, lockHash, folder: path.basename(release) }));
       renameSync(manifest + '.new', manifest);
     } catch (error) {
       if (linked) unlinkSync(modules);
       rmSync(release, { recursive: true, force: true });
+      if (error === delayed) return tools;
       throw error;
     }
     console.log('已构建服务器版本 ' + revision.slice(0, 12));

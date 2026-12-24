@@ -56,7 +56,7 @@ export class CloudClient {
     const url = new URL(base);
     if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname))
       throw new Error('云服务必须使用 HTTPS，本机开发服务除外');
-    const response = await fetch(`${base.replace(/\/$/, '')}${route}`, {
+    const send = () => fetch(`${base.replace(/\/$/, '')}${route}`, {
       method: method ?? (body ? 'POST' : 'GET'),
       headers: {
         'Content-Type': 'application/json',
@@ -67,6 +67,19 @@ export class CloudClient {
       signal: AbortSignal.timeout(route === '/model-library' ? 180000 : 30000),
       redirect: 'error',
     });
+    const pollLocal = !body && (!method || method === 'GET') && /^\/jobs\/[a-f0-9-]+$/i.test(route) &&
+      ['localhost', '127.0.0.1'].includes(url.hostname);
+    let response: Response;
+    for (let retry=0;;retry++) {
+      try {
+        response = await send();
+        break;
+      } catch (error) {
+        if (!pollLocal || !(error instanceof TypeError) || retry >= 8 || this.store.settings().cloudUrl !== base)
+          throw error;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
     const result = (await response.json()) as any;
     if (response.status === 401 && route === '/me' && base === this.store.settings().cloudUrl)
       throw this.signInRequired();

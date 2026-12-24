@@ -1,3 +1,4 @@
+import { workstationBusy } from '../shared/workstation-busy';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -162,3 +163,26 @@ test(
     assert.equal(store.get(id).speaker.motions.length, 0);
   },
 );
+
+test('workstation updates wait for the whole page, even between model jobs', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'mooc-active-'));
+  const store = new WorkspaceStore(path.join(root, 'workspace'));
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const env = { MOOC_DATA_DIR: root };
+  assert.equal(workstationBusy(root, env), false);
+  const task = {
+    id: randomUUID(),
+    courseId: randomUUID(),
+    label: '制作样片',
+    createdAt: new Date().toISOString(),
+    progress: 30,
+    message: '合成',
+  };
+  store.setTask({ ...task, status: 'running' });
+  assert.equal(workstationBusy(root, env), true);
+  store.setTask({ ...task, status: 'completed' });
+  assert.equal(workstationBusy(root, env), false);
+});
