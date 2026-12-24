@@ -38,8 +38,9 @@ export async function prepareMotionJoin(
   clip: MotionWindow,
   ffmpeg: string,
   idleFile = store.assetPath(courseId, idle.id),
-  motionFile = store.assetPath(courseId, asset.id),
+  rawGestureFile?: string,
 ): Promise<Prepared> {
+  const motionFile = rawGestureFile ?? store.assetPath(courseId, asset.id);
   const info = (item: Asset, file: string) =>
     item.info.width && item.info.height && item.info.durationMs && item.info.videoCodec
       ? item.info
@@ -57,6 +58,14 @@ export async function prepareMotionJoin(
     ? await getMotionPlacement(store, courseId, idle, asset, ffmpeg)
     : undefined;
   const crop = placement ? undefined : driverAperture(canvas, sourceFrame(motionInfo));
+  // H3 returns an upscaled chroma key. Remove the narrow fringe once, before
+  // blending, leaving the original idle frames and all subsequent joins untouched.
+  const cleanKey = rawGestureFile && motion.h3Prompt;
+  const wide = Math.min(canvas.width,canvas.height) >= 800;
+  const shrink = ',erosion=threshold0=0:threshold1=0:threshold2=0';
+  const edge = cleanKey
+    ? shrink.repeat(wide ? 2 : 1) + ',gblur=planes=8:sigma=' + (wide ? '1.2' : '0.7')
+    : '';
   const spec = {
     ...canvas,
     frames,
@@ -65,7 +74,7 @@ export async function prepareMotionJoin(
     speed: clip.sourceMs ? Math.min(1, frames * 40 / clip.sourceMs) : 1,
     anchor: clip.anchorMs == null ? null : Math.round(clip.anchorMs / 40),
     idleFilter: nativeTrack,
-    motionFilter: fitAction(canvas, crop, placement),
+    motionFilter: fitAction(canvas, crop, placement) + edge,
   };
   const key = fingerprint({
     version: 1,
