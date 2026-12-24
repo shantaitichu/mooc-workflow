@@ -38,8 +38,8 @@ export async function prepareMotionJoin(
   clip: MotionWindow,
   ffmpeg: string,
   idleFile = store.assetPath(courseId, idle.id),
+  motionFile = store.assetPath(courseId, asset.id),
 ): Promise<Prepared> {
-  const motionFile = store.assetPath(courseId, asset.id);
   const info = (item: Asset, file: string) =>
     item.info.width && item.info.height && item.info.durationMs && item.info.videoCodec
       ? item.info

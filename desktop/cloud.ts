@@ -24,7 +24,7 @@ export class CloudClient {
       const health = await res.json();
       if (health.service !== 'mooc-studio' || base !== this.store.settings().cloudUrl) return;
       const models: LocalModelStatus[] = Array.isArray(health.localModels) ? health.localModels.filter(
-        (m: LocalModelStatus) => m && ['index-tts2', 'heygem-local'].includes(m.id)
+        (m: LocalModelStatus) => m && ['index-tts2', 'heygem-local', 'minimax-h3-local'].includes(m.id)
           && typeof m.name === 'string' && typeof m.available === 'boolean',
       ) : [];
       this.store.localModels = models;
@@ -151,7 +151,8 @@ export class CloudClient {
     input: GenerationInput,
     remaining: { micros: number },
     signal: AbortSignal,
-    onStatus: (message: string) => void,
+    onStatus: (message: string, fraction?:number) => void,
+    onAccepted?: (jobId: string) => void,
   ): Promise<CloudJob> {
     if (!this.accountValue) await this.restore();
     if (!this.accountValue) throw new Error('请先登录云服务');
@@ -169,7 +170,7 @@ export class CloudClient {
       job = await this.request<CloudJob>(`/jobs/${stored}`);
       const expiredLocal = job.status==='succeeded' && job.outputExpiresAt &&
         Date.parse(job.outputExpiresAt)<=Date.now() && job.costMicros===0 &&
-        this.store.localModels.some(m=>m.id===input.model) && (input.kind==='speech'||input.kind==='lipsync');
+        this.store.localModels.some(m=>m.id===input.model) && (input.kind==='speech'||input.kind==='lipsync'||input.model==='minimax-h3-local');
       if (expiredLocal || ['failed', 'cancelled'].includes(job.status)) {
         stored = undefined;
         job = undefined;
@@ -197,21 +198,24 @@ export class CloudClient {
       } catch (error) {
         if ((error as { code?: string }).code === 'QUOTE_EXPIRED') {
           this.store.setRemote(cacheKey, '', '');
-          return this.generate(input, remaining, signal, onStatus);
+          return this.generate(input, remaining, signal, onStatus, onAccepted);
         }
         throw error;
       }
       this.store.setRemote(cacheKey, job.id, fingerprint(input));
       remaining.micros -= job.costMicros;
     }
+    onAccepted?.(job.id);
     while (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(job.status)) {
       if (signal.aborted) {
         if (signal.reason !== 'shutdown') await this.request(`/jobs/${job.id}/cancel`, {});
         throw new Error('已停止后续生成。服务器上已受理的任务可能继续完成。');
       }
       const provider = input.model === 'index-tts2' ? '本地 IndexTTS 2'
+        : input.model === 'minimax-h3-local' ? '本地 MiniMax H3'
         : input.model === 'heygem-local' ? '本地 HeyGem' : '云端';
-      onStatus(job.status === 'queued' ? provider + '排队中' : provider + '正在生成，可在下次打开时恢复结果');
+      if (job.generationProgress) onStatus(provider+' · '+job.generationProgress.message,job.generationProgress.fraction);
+      else onStatus(job.status === 'queued' ? provider + '排队中' : provider + '正在生成，可在下次打开时恢复结果');
       await new Promise((r) => setTimeout(r, 1800));
       job = await this.request<CloudJob>(`/jobs/${job.id}`);
     }

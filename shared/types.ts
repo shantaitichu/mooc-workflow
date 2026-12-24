@@ -112,6 +112,7 @@ export interface Slide {
 }
 export interface MotionAsset {
   origin?: 'local';
+  h3Prompt?: string;
   anchorMs?: number;
   cutId?: string;
   idleHash?: string;
@@ -255,6 +256,7 @@ export interface GenerationInput {
   audioAssetId?: string;
   videoAssetId?: string;
   imageAssetId?: string;
+  endImageAssetId?: string;
   preset?: MotionPreset;
   durationMs?: number;
   loop?: boolean;
@@ -283,6 +285,7 @@ export interface VersionSummary {
   slideCount: number;
 }
 export interface CloudJob extends TaskTiming {
+  generationProgress?: {message:string;fraction:number};
   id: string;
   kind: JobKind;
   model: string;
@@ -297,6 +300,7 @@ export interface CloudJob extends TaskTiming {
   cancelRequested?: boolean;
 }
 export interface LocalTask extends TaskTiming {
+  kind?: 'gesture';
   id: string;
   courseId: string;
   slideId?: string;
@@ -386,6 +390,7 @@ export interface DesktopAPI {
   splitMotion(courseId: string, cut?: MotionCut): Promise<Course>;
   cloneVoice(courseId: string): Promise<void>;
   deleteVoices(courseId: string): Promise<void>;
+  generateGesture(courseId: string, description: string, name: string): Promise<string>;
   generateMotion(
     courseId: string,
     preset: MotionPreset,

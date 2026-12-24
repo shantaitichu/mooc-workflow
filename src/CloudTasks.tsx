@@ -74,6 +74,7 @@ export function CloudTasks({
                   }[job.status]
                 }{' '}
                 {!localPresenter && ' · ' + money(job.costMicros)}
+                {job.generationProgress && <p>{job.generationProgress.message}</p>}
                 {job.error && <div className="task-failure"><TaskFailure message={job.error} /></div>}
               </td>
               <td><Duration task={job} /></td>

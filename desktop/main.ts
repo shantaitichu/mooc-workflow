@@ -431,6 +431,9 @@ async function main() {
       }
       changed();
     },
+    generateGesture: (id: unknown, description: unknown, name: unknown) =>
+      production.startGesture(z.uuid().parse(id), z.string().trim().min(1).max(300).parse(description),
+        z.string().trim().max(60).parse(name)),
     generateMotion: (id: unknown, preset: unknown, budget: unknown, reference?: unknown) =>
       production.motion(
         z.uuid().parse(id),

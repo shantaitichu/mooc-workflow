@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { gestureIssue, gestureProgress, gestureModel, renderGesture, validateGesture } from './minimax-motion';
 import { existsSync, statSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
@@ -33,6 +34,7 @@ export function heyGemError(error: Error) {
 }
 
 export function localModelIssue(model: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (model === gestureModel) return gestureIssue(env);
   const prefix = model === indexTts ? 'INDEXTTS' : 'HEYGEM';
   if (env.S3_BUCKET) return '本地模型路线需要使用服务器磁盘存储素材。';
   const python = env[prefix + '_PYTHON'];
@@ -181,6 +183,14 @@ export class LocalModels {
         return { voiceId: id };
       }
       if (input.model === indexTts && input.kind === 'speech') return await this.synthesize(input, userId, dir, weight);
+      if (input.model === gestureModel) {
+        validateGesture(input);
+        await this.writeInput(userId, input.imageAssetId, path.join(dir,'first.png'));
+        await this.writeInput(userId, input.endImageAssetId, path.join(dir,'last.png'));
+        const output = await renderGesture(requestId,input,dir,this.ffmpeg(),this.env);
+        await this.media(output,'video');
+        return { bytes: await readFile(output), mime:'video/webm' };
+      }
       if (input.model !== heyGem || input.kind !== 'lipsync') throw new Error('本地模型与任务类型不匹配');
       const video = path.join(dir, 'presenter.mp4');
       const audio = path.join(dir, 'speech.wav');
@@ -192,7 +202,7 @@ export class LocalModels {
       // Validate before loading any GPU models, including queued jobs from an older client.
       await checkTrack(this.ffmpeg(),probeTool,video,input.durationMs,false,'HeyGem 驱动视频',new AbortController().signal);
       try {
-        await indexTtsWorker.withHeyGem(() => run(this.env.HEYGEM_PYTHON!, [
+        await indexTtsWorker.withExclusiveGpu(() => run(this.env.HEYGEM_PYTHON!, [
           runner, 'heygem', '--root', this.env.HEYGEM_DIR!, '--video', video,
           '--audio', audio, '--output', output, ...(weight ? ['--weight', weight] : [])], { timeoutMs: 2 * 3600000 }));
       } catch (error) {
@@ -217,6 +227,8 @@ export function createPlugin(objects: ObjectStore, env: NodeJS.ProcessEnv): Mode
   const models = [
     { id: indexTts, name: 'IndexTTS 2（服务器本地）', kind: 'speech' as const, unit: '万字符', acceptsSpeechReference: true },
     { id: heyGem, name: 'HeyGem（服务器本地）', kind: 'lipsync' as const, unit: '分钟', maxDurationMs: maxPresenterVideoMs },
+    ...(env.MINIMAX_H3_DIR || enabled.has(gestureModel)
+      ? [{ id: gestureModel, name: 'MiniMax H3 · 首尾帧（服务器本地）', kind:'motion' as const, unit:'段', maxDurationMs:4000 }] : []),
   ].map(model => {
     const reason = localModelIssue(model.id, env) ?? (enabled.has(model.id) ? undefined : '服务器尚未启用此模型');
     return { ...model, available: !reason, reason, priceMicros: 0 };
@@ -224,8 +236,10 @@ export function createPlugin(objects: ObjectStore, env: NodeJS.ProcessEnv): Mode
   return {
     models,
     retryInterrupted: true,
+    progress: gestureProgress,
     library: () => library.list(),
     async validate(input) {
+      if (input.model===gestureModel) validateGesture(input);
       if (input.kind === 'speech') localSpeechParts(input);
       if (input.weightId) {
         if (input.kind !== 'speech' && input.kind !== 'lipsync') throw new Error('此任务不使用可替换权重');

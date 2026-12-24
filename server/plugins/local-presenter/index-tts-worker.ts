@@ -135,7 +135,7 @@ export class IndexTtsWorker {
       idleTimer.unref();
     });
   }
-  withHeyGem<T>(run: () => Promise<T>): Promise<T> {
+  withExclusiveGpu<T>(run: () => Promise<T>): Promise<T> {
     return this.serialize(async () => {
       if (this.runtime) await this.close(this.runtime);
       if (this.shuttingDown) throw new Error('后台正在关闭');

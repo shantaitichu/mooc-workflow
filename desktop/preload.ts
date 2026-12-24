@@ -40,6 +40,7 @@ const api: DesktopAPI = {
   splitMotion: (id, cut) => call('splitMotion', id, cut),
   previewVoice: (id) => call('previewVoice', id),
   cloneVoice: (id) => call('cloneVoice', id),
+  generateGesture: (id, description, name) => call('generateGesture', id, description, name),
   generateMotion: (id, preset, budget, reference) => call('generateMotion', id, preset, budget, reference),
   produce: (request) => call('produce', request),
   stopTask: (id) => call('stopTask', id),

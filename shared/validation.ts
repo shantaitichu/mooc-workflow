@@ -118,6 +118,7 @@ export const courseSchema = z.object({
           sourceClip: z.string().max(128).optional(),
           cutId: z.uuid().optional(),
           origin: z.literal('local').optional(),
+        h3Prompt: z.string().trim().min(1).max(300).optional(),
           anchorMs: z.number().int().nonnegative().optional(),
           preset: z.enum(['explain', 'emphasize', 'nod', 'greet', 'close']),
           assetId: z.uuid(),

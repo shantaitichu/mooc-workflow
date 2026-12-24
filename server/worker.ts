@@ -92,7 +92,7 @@ export class Worker {
           const assetId = await this.objects.saveOutput(job.user_id, result.bytes, result.mime);
           await this.billing.finish(job.id, true, { assetId });
         } else throw new Error('模型未返回可交付产物');
-        for (const assetId of [input.audioAssetId, input.videoAssetId, input.imageAssetId].filter(Boolean))
+        for (const assetId of [input.audioAssetId, input.videoAssetId, input.imageAssetId, input.endImageAssetId].filter(Boolean))
           await this.db.exec("UPDATE objects SET expires_at=$1 WHERE id=$2 AND purpose='input'", [
             new Date(Date.now() + 86400000).toISOString(),
             assetId,

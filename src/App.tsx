@@ -290,7 +290,12 @@ export default function App() {
         assets: next.assets,
         artifacts: next.artifacts,
         batches: next.batches,
-        speaker: { ...current.speaker, voiceIds: next.speaker.voiceIds },
+        speaker: { ...current.speaker, voiceIds: next.speaker.voiceIds,
+          motions: current.speaker.id !== next.speaker.id ? current.speaker.motions : [
+            ...current.speaker.motions,
+            ...next.speaker.motions.filter(m=>m.h3Prompt && !current.speaker.motions.some(old=>old.id===m.id)),
+          ],
+        },
       };
       return result.capabilities.localModels?.length ? withLocalPresenter(merged) : merged;
     });
@@ -1967,6 +1972,8 @@ export default function App() {
             {view === 'motions' && course && (
               <MotionWorkspace
                 localPresenter={localPresenter}
+                h3={localModels.find(m=>m.id==='minimax-h3-local')}
+                activeTask={activeTask}
                 key={course.id}
                 course={course}
                 accountId={state.account?.id}
@@ -2035,10 +2042,10 @@ export default function App() {
                             <Button
                               onClick={() => {
                                 setCourse(state.courses.find((c) => c.id === t.courseId));
-                                setView('editor');
+                                setView(t.kind==='gesture' ? 'motions' : 'editor');
                               }}
                             >
-                              返回课程检查
+                              {t.kind==='gesture'?'查看动作素材':'返回课程检查'}
                             </Button>
                           )}
                         </div>

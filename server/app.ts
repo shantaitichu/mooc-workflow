@@ -28,6 +28,7 @@ const inputSchema = z
     audioAssetId: z.uuid().optional(),
     videoAssetId: z.uuid().optional(),
     imageAssetId: z.uuid().optional(),
+    endImageAssetId: z.uuid().optional(),
     preset: z.enum(['explain', 'emphasize', 'nod', 'greet', 'close']).optional(),
     durationMs: z.number().int().positive().max(maxPresenterVideoMs).optional(),
     loop: z.boolean().optional(),
@@ -253,8 +254,10 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
     )
       throw new Error(model?.reason ?? '模型与任务不匹配');
     await backend.validate(input);
+    const gesture = input.kind === 'motion' && input.model === 'minimax-h3-local';
+    if (input.endImageAssetId && !gesture) throw new Error('该模型不接受尾帧');
     const media: Record<string, any> = {};
-    for (const field of ['audioAssetId', 'videoAssetId', 'imageAssetId'] as const)
+    for (const field of ['audioAssetId', 'videoAssetId', 'imageAssetId', 'endImageAssetId'] as const)
       if (input[field]) media[field] = await objects.owned(user.id, input[field]!);
     const referenceSpeech = input.kind === 'speech' && model.acceptsSpeechReference && !!input.audioAssetId;
     if (input.kind === 'speech') {
@@ -315,7 +318,10 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
         unlinkSync(temp);
       }
     }
-    if (input.kind === 'motion') {
+    if (gesture) {
+      if (media.imageAssetId?.mime !== 'image/png' || media.endImageAssetId?.mime !== 'image/png')
+        throw new Error('MiniMax H3 需要待机首尾两张 PNG 帧。');
+    } else if (input.kind === 'motion') {
       if (!input.preset) throw new Error('请选择动作预设');
       if (input.videoAssetId) {
         if (media.videoAssetId?.mime !== 'video/mp4') throw new Error('请使用 MP4 动作参考');
@@ -358,13 +364,19 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
       .parse(request.body);
     return billing.submit(user, b.quoteId, b.idempotencyKey, b.budgetMicros);
   });
+  const jobDetails = (row: Parameters<typeof serializeJob>[0]) => {
+    const job=serializeJob(row);
+    if (job.status==='running' && job.model==='minimax-h3-local')
+      job.generationProgress=backend.plugin?.progress?.(job.id);
+    return job;
+  };
   app.get('/jobs', async (request) => {
     const user = await account(request);
     const { page } = z.object({ page: z.coerce.number().int().min(0).max(1000000).optional() }).parse(request.query);
     const items = (await db.query(
       'SELECT jobs.*,objects.expires_at AS output_expires_at FROM jobs LEFT JOIN objects ON objects.id=jobs.output_asset_id WHERE jobs.user_id=$1 ORDER BY jobs.created_at DESC,jobs.id DESC LIMIT $2 OFFSET $3',
       [user.id, page === undefined ? 200 : pageSize, (page ?? 0) * pageSize],
-    )).map(serializeJob);
+    )).map(jobDetails);
     if (page === undefined) return items;
     const [row] = await db.query('SELECT COUNT(*) n FROM jobs WHERE user_id=$1', [user.id]);
     return { items, total: Number(row.n) };
@@ -377,7 +389,7 @@ export function createApp(db: Database, objects: ObjectStore, env: NodeJS.Proces
       [id, user.id],
     );
     if (!row) throw Object.assign(new Error('任务不存在'), { statusCode: 404 });
-    return serializeJob(row);
+    return jobDetails(row);
   });
   app.post('/jobs/:id/cancel', async (request) => {
     const user = await account(request);

@@ -9,4 +9,5 @@ await build({
   packages: 'external',
   sourcemap: true,
 });
+await copyFile('server/plugins/local-presenter/minimax-motion.py', 'dist-server/minimax-motion.py');
 await copyFile('server/plugins/local-presenter/local-model.py', 'dist-server/local-model.py');

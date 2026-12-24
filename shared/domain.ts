@@ -421,6 +421,7 @@ export function priceMicros(input: GenerationInput): number {
   const duration = input.durationMs ?? 0;
   if (duration <= 0 || !Number.isFinite(duration)) throw new Error('缺少有效的媒体时长');
   if (input.kind === 'lipsync' && input.model === 'heygem-local') return 0;
+  if (input.kind === 'motion' && input.model === 'minimax-h3-local') return 0;
   if (input.kind === 'matte') return matteCost(duration, input.videoFrame);
   return input.kind === 'lipsync'
     ? Math.ceil((duration * 1_000_000) / 60_000)

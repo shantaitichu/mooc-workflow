@@ -138,6 +138,7 @@ function previewAPI(): DesktopAPI {
     speakerLibrary: async () => [],
     saveSpeaker: unsupported,
     loadSpeaker: unsupported,
+    generateGesture: unsupported,
     generateMotion: unsupported,
     deleteVoices: unsupported,
     produce: unsupported,

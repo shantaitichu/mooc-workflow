@@ -4,6 +4,7 @@ import { CloudProviders, modelCatalog, type Provider } from './providers';
 
 export interface ModelPlugin extends Provider {
   models: ModelEntry[];
+  progress?(id: string): {message:string; fraction:number} | undefined;
   validate?(input: GenerationInput): void | Promise<void>;
   library?(): Promise<LocalModelLibrary>;
   deleteVoice?(id: string): Promise<void>;

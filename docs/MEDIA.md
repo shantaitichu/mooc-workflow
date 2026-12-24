@@ -24,3 +24,27 @@ Windows 服务器通过 `启动服务器本地模型.cmd` 运行。首次构建�
 ## 回归检查
 
 在项目根目录执行 `node --import tsx --test tests/*.test.ts`。媒体测试从环境变量或项目资源目录读取 FFmpeg 和 FFprobe。检查测试汇总中的跳过数量。真实课程还需预览动作切换点和嘴部，确认手部遮挡、口型及字幕效果。
+
+## MiniMax H3 本地动作
+
+在「讲师档案」设置透明待机视频，登录本地模型服务器。在「动作素材」中输入一个简短的动作，例如“双手向两侧轻轻展开，掌心向上，略作停留后自然收回”。点「生成动作样片」。可离开此页面，到「制作任务」查看耗时。完成后在「动作素材」的「待验收动作」循环检查手指、面容、透明边缘和回到待机的效果。满意后点「验收并加入动作库」，可修改默认的第 2 秒关键帧。动作关联生成时的讲师和待机，替换待机后不会直接沿用。
+
+一次生成一段 4 秒无声动作。后台用本地 MiniMax H3 NF4 FL2VA 的首尾图条件，抽取待机第 1 和第 100 帧（短视频按待机循环），在蓝幕和绿幕中按服装颜色选择一种。输出做色键分离，按原画幅导出为 25 fps 透明 VP9。光流衔接组件保留两端的真实待机帧。拖入时间线时，按实际插入位置、裁剪范围和待机循环相位再做衔接。绿色或蓝色衣物、快速运动和遮挡会影响分离质量。模型对动作语义与手指细节没有逐帧保证。
+
+H3 和配音、口型使用同一个服务器任务队列。关闭工作台后，服务器已受理的推理可能继续。重开后若成品未入库，请到原课程「制作任务 → 本地模型任务明细与结果恢复」，在结果过期前对相应的 MiniMax H3 任务点击「加入当前讲师档案」。重复恢复同一结果不会创建重复动作。重新点「生成动作样片」会发起新的推理。
+
+### 服务器配置
+
+使用 [DiffSynth-Studio 的 H3 NF4 FL2VA](https://github.com/modelscope/DiffSynth-Studio/blob/main/docs/en/Model_Details/MiniMax-H3.md)。在服务器 .env 中配置 MINIMAX_H3_DIR 绝对路径，并将 minimax-h3-local 追加到 ENABLED_VERIFIED_MODELS。保持 MOOC_MODEL_PLUGIN=local-presenter。默认使用该目录下的 venv/Scripts/python.exe，也可单独配置 MINIMAX_H3_PYTHON。目录结构如下。
+
+```text
+DiffSynth-Studio/diffsynth/pipelines/minimax_h3_audio_video.py
+ms_cache/models/MiniMax--MiniMax-H3/snapshots/master/FL2VA/processor/
+ms_cache/models/DiffSynth-Studio--MiniMax-H3-NF4/snapshots/master/
+    minimax-h3-fl2va-nf4.safetensors
+    minimax-h3-text-encoder-nf4.safetensors
+    video_vae_nf4.safetensors
+    audio_vae_nf4.safetensors
+```
+
+模型只读本地文件。Ref2VA 可与 FL2VA 共存，不能替换首尾帧主权重。共享的音视频推理管线不解码音频，动作文件不含音轨。配置完成后重启模型后台和工作台。服务器模型参数与密钥不进入 Git。

@@ -427,3 +427,16 @@
 .saved-cut-player { width: 100%; position: relative; text-align: center; background: #293530; }
 .saved-cut-player video { width: 100%; height: 175px; object-fit: contain; display: block; }
 .saved-cut-player button, .saved-cut-player small { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; }
+
+.gesture-maker { display: grid; gap: 12px; }
+.gesture-maker header, .gesture-maker footer {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+}
+.gesture-maker h2 { font-size: 17px; margin: 0; }
+.gesture-maker span, .gesture-maker p, .gesture-prompt {
+  font-size: 13px; color: #526d65; margin: 0; line-height: 1.6; overflow-wrap: anywhere;
+}
+.gesture-fields { display: grid; gap: 14px; grid-template-columns: minmax(160px, 1fr) 3fr; }
+.gesture-fields label { display: grid; gap: 6px; align-content: start; }
+.gesture-fields textarea { min-height: 62px; resize: vertical; }
+@media (max-width: 950px) { .gesture-fields { grid-template-columns: 1fr; } }

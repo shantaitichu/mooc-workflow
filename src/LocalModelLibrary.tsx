@@ -47,7 +47,7 @@ export function LocalModelSettings({ catalog, models, course, select }: {
         const id = family && course?.localWeights?.[family.model];
         return <tr key={m.id}><td>{m.name}{family && <p><code>{family.folder}/</code> · {family.format}</p>}</td>
           <td>{m.available ? '可用' : '不可用'}</td>
-          <td>{family && course ? <PagedSelect name="模型权重" aria-label={m.name + '权重'} value={id ?? ''}
+          <td>{m.id==='minimax-h3-local' ? 'FL2VA · NF4（首尾帧）' : family && course ? <PagedSelect name="模型权重" aria-label={m.name + '权重'} value={id ?? ''}
             onChange={event => select(family.model, event.target.value)}>
             <option value="">随引擎安装的默认权重</option>
             {id && !family.weights.some(w => w.id === id) && <option value={id} disabled>原权重缺失 · {id.slice(0, 12)}</option>}

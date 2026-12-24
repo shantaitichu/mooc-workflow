@@ -1,0 +1,177 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomInt } from 'node:crypto';
+import { statSync, readFileSync } from 'node:fs';
+import { stat, writeFile, readFile } from 'node:fs/promises';
+import { run } from '../../../desktop/process';
+import { hasMatte, trackEncode } from '../../../desktop/actor-video';
+import { videoClock } from '../../../desktop/media-check';
+import { probe } from '../../../desktop/media';
+import type { GenerationInput } from '../../../shared/types';
+import { indexTtsWorker } from './index-tts-worker';
+
+export const gestureModel = 'minimax-h3-local';
+const steps = 24;
+const running = new Map<string, string>();
+export function gestureProgress(id: string) {
+  const file = running.get(id);
+  if (!file) return;
+  try {
+    const raw = readFileSync(file, 'ascii');
+    if (!/^\d+$/.test(raw)) return;
+    const n = Math.min(steps, Number(raw));
+    return {
+      message:
+        n === steps ? '正在解码视频并分离背景' : '正在生成动作 · 第 ' + (n + 1) + ' / ' + steps + ' 步',
+      fraction: 0.15 + (0.7 * n) / steps,
+    };
+  } catch {
+    return { message: '正在加载首尾帧模型并处理参考画面', fraction: 0.1 };
+  }
+}
+const script = fileURLToPath(new URL('./minimax-motion.py', import.meta.url));
+
+function config(env: NodeJS.ProcessEnv) {
+  const root = env.MINIMAX_H3_DIR ?? '';
+  const python = env.MINIMAX_H3_PYTHON || path.join(root, 'venv', 'Scripts', 'python.exe');
+  const cache = path.join(root, 'ms_cache', 'models');
+  const processor = path.join(cache, 'MiniMax--MiniMax-H3', 'snapshots', 'master', 'FL2VA', 'processor');
+  const folder = path.join(cache, 'DiffSynth-Studio--MiniMax-H3-NF4', 'snapshots', 'master');
+  const weights = [
+    'minimax-h3-fl2va-nf4',
+    'minimax-h3-text-encoder-nf4',
+    'video_vae_nf4',
+    'audio_vae_nf4',
+  ].map((name) => path.join(folder, name + '.safetensors'));
+  return { root, python, processor, weights, longEdge: 512, steps };
+}
+
+export function gestureIssue(env: NodeJS.ProcessEnv) {
+  const { root, python, weights, processor } = config(env);
+  if (env.S3_BUCKET || !path.isAbsolute(root) || !path.isAbsolute(python))
+    return 'MiniMax H3 需要本机磁盘存储与 MINIMAX_H3_DIR 绝对路径。';
+  const files = [
+    python,
+    script,
+    path.join(root, 'DiffSynth-Studio/diffsynth/pipelines/minimax_h3_audio_video.py'),
+    ...weights,
+    ...[
+      'tokenizer.json',
+      'tokenizer_config.json',
+      'chat_template.json',
+      'preprocessor_config.json',
+      'video_preprocessor_config.json',
+      'merges.txt',
+      'vocab.json',
+    ].map((f) => path.join(processor, f)),
+  ];
+  for (const file of files) {
+    const info = statSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || !info.size)
+      return 'MiniMax H3 缺少 ' + path.basename(file) + '，请检查 FL2VA 模型目录。';
+  }
+}
+
+export function validateGesture(input: GenerationInput) {
+  if (
+    input.kind !== 'motion' ||
+    input.model !== gestureModel ||
+    input.durationMs !== 4000 ||
+    !input.imageAssetId ||
+    !input.endImageAssetId ||
+    input.audioAssetId ||
+    input.videoAssetId
+  )
+    throw new Error('MiniMax H3 只接受 4 秒无声动作和待机首尾帧。');
+  if (!input.text?.trim() || input.text.length > 300) throw new Error('请用 1–300 字描述一个讲师动作。');
+}
+
+export async function encodeGesture(dir: string, ffmpeg: string, ffprobe?: string) {
+  const { width, height, count, canvas } = JSON.parse(await readFile(path.join(dir, 'frames.json'), 'utf8'));
+  const raw = path.join(dir, 'frames.rgba'),
+    output = path.join(dir, 'motion.webm');
+  if (
+    count !== 90 ||
+    ![width, height].every((x) => Number.isInteger(x) && x >= 32 && x <= 512) ||
+    !Array.isArray(canvas) ||
+    canvas.length !== 2 ||
+    !canvas.every((x) => Number.isInteger(x) && x >= 64 && x <= 4096) ||
+    (await stat(raw)).size !== count * width * height * 4
+  )
+    throw new Error('MiniMax H3 动作帧不完整。');
+  // Resample all native frames across exactly 4 seconds, without cutting off the return.
+  const size = canvas.map((x) => 2 * Math.ceil(x / 2)).join(':');
+  await run(
+    ffmpeg,
+    [
+      '-nostdin',
+      '-v',
+      'error',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgba',
+      '-s',
+      width + 'x' + height,
+      '-framerate',
+      count + '/4',
+      '-i',
+      raw,
+      '-vf',
+      'fps=25,scale=' + size + ':flags=lanczos,format=yuva420p,setsar=1',
+      ...trackEncode,
+      output,
+    ],
+    { timeoutMs: 600000 },
+  );
+  const info = await probe(output, ffprobe);
+  const clock = await videoClock(ffprobe || 'ffprobe', output);
+  if (
+    info.hasAudio ||
+    info.durationMs !== 4000 ||
+    clock.frames !== 100 ||
+    clock.drift > 1 ||
+    !(await hasMatte(ffmpeg, output, 4000))
+  )
+    throw new Error('MiniMax H3 动作时长或透明通道异常，请检查待机背景。');
+  return output;
+}
+
+export async function renderGesture(
+  id: string,
+  input: GenerationInput,
+  dir: string,
+  ffmpeg: string,
+  env: NodeJS.ProcessEnv,
+) {
+  validateGesture(input);
+  const settings = config(env);
+  await writeFile(
+    path.join(dir, 'motion.json'),
+    JSON.stringify({
+      ...settings,
+      description: input.text!.trim(),
+      seed: randomInt(1, 2147483647),
+    }),
+    { flag: 'wx' },
+  );
+  try {
+    running.set(id, path.join(dir, 'step.txt'));
+    await indexTtsWorker.withExclusiveGpu(() =>
+      run(settings.python, ['-X', 'utf8', '-I', script], { cwd: dir, timeoutMs: 3 * 3600000 }),
+    );
+  } catch (e) {
+    const detail = (e as Error).message;
+    if (/CUDA out of memory|OutOfMemoryError/i.test(detail))
+      throw new Error('MiniMax H3 显存不足，请等待其他 GPU 任务结束后重试。');
+    const cause = detail
+      .trim()
+      .split(/\r?\n/)
+      .reverse()
+      .find((s) => /Error: /.test(s));
+    throw new Error('MiniMax H3 动作生成失败，' + (cause || detail.slice(-320)));
+  } finally {
+    running.delete(id);
+  }
+  return encodeGesture(dir, ffmpeg, env.FFPROBE_PATH);
+}
