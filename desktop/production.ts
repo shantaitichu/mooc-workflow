@@ -1140,38 +1140,55 @@ export class Production {
   }
 
   async startGesture(courseId: string, description: string, name: string) {
-    if (!this.store.localModels.some(model => model.id === 'minimax-h3-local' && model.available))
+    if (!this.store.localModels.some((model) => model.id === 'minimax-h3-local' && model.available))
       throw new Error('当前服务器尚未启用 MiniMax H3 首尾帧模型。');
     await this.cloud.checkSession();
     const course = this.store.get(courseId);
     const idle = this.idle(course);
-    if (this.store.runningTasks().some(task => task.courseId === courseId))
+    if (this.store.runningTasks().some((task) => task.courseId === courseId))
       throw new Error('请等待本课程当前任务结束，再生成新动作。');
     const id = randomUUID();
-    const request = { courseId, speakerId:course.speaker.id, idleId:idle.id, idleHash:idle.sha256,
-      description, name:name || description.slice(0,24), take:id };
-    const task:LocalTask = {id,courseId,kind:'gesture',createdAt:new Date().toISOString(),label:'生成动作 · '+request.name,
-      progress:0,status:'running',message:'正在提取待机首尾帧'};
+    const request = {
+      courseId,
+      speakerId: course.speaker.id,
+      idleId: idle.id,
+      idleHash: idle.sha256,
+      description,
+      name: name || description.slice(0, 24),
+      take: id,
+    };
+    const task: LocalTask = {
+      id,
+      courseId,
+      kind: 'gesture',
+      createdAt: new Date().toISOString(),
+      label: '生成动作 · ' + request.name,
+      progress: 0,
+      status: 'running',
+      message: '正在提取待机首尾帧',
+    };
     const controller = new AbortController();
-    this.active.set(id,controller);
-    const update = (message: string, progress: number) => {
-      if(task.message===message && task.progress===progress && task.status==='running')return;
-      Object.assign(task,{message,progress});
+    this.active.set(id, controller);
+    const update = (message: string, fraction: number) => {
+      const progress = Math.max(task.progress, Math.round(fraction * 100));
+      if (task.message === message && task.progress === progress && task.status === 'running') return;
+      Object.assign(task, { message, progress });
       this.store.setTask(task);
       this.change();
     };
     this.store.setTask(task);
     this.change();
-    void new GestureGenerator(this.store,this.media,this.cloud).generate(request,controller.signal,update)
-      .then(()=>{
-        task.status='completed';
-        update('已生成 4 秒无声动作，请到「动作素材」预览并验收。',1);
+    void new GestureGenerator(this.store, this.media, this.cloud)
+      .generate(request, controller.signal, update)
+      .then(() => {
+        task.status = 'completed';
+        update('已生成 4 秒无声动作，请到「动作素材」预览并验收。', 1);
       })
-      .catch(error=>{
-        task.status=controller.signal.aborted?'cancelled':'failed';
-        update(error instanceof Error?error.message:String(error),task.progress);
+      .catch((error) => {
+        task.status = controller.signal.aborted ? 'cancelled' : 'failed';
+        update(error instanceof Error ? error.message : String(error), task.progress / 100);
       })
-      .finally(()=>this.active.delete(id));
+      .finally(() => this.active.delete(id));
     return id;
   }
 

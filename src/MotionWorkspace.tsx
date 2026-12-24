@@ -245,7 +245,7 @@ export function MotionWorkspace({
               onClick={() =>
                 void run('提交动作', async (c) => {
                   await api.generateGesture(c.id, description.trim(), gestureName.trim());
-                  setMessage('已提交动作，可在「制作任务」查看进度。');
+                  setMessage('');
                 })
               }
             >
