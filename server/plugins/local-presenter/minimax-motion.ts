@@ -158,10 +158,21 @@ export async function renderGesture(
   try {
     running.set(id, path.join(dir, 'step.txt'));
     await indexTtsWorker.withExclusiveGpu(() =>
-      run(settings.python, ['-X', 'utf8', '-I', script], { cwd: dir, timeoutMs: 3 * 3600000 }),
+      run(settings.python, ['-X', 'utf8', '-X', 'faulthandler', '-I', script], {
+        cwd: dir,
+        timeoutMs: 3 * 3600000,
+      }),
     );
   } catch (e) {
     const detail = (e as Error).message;
+    if (/3221225477|access violation/i.test(detail)) {
+      const trace = await readFile(path.join(dir, 'native-trace.txt'), 'utf8').catch(() => '');
+      const frame = (trace || detail).split(/\r?\n/).find((s) => s.includes('line ') && s.includes(' in '));
+      throw new Error(
+        'MiniMax H3 本机运行库访问冲突，未生成素材。请检查 PyTorch、CUDA 和显存配置。' +
+          (frame?.split(/[\\/]/).at(-1)?.slice(-180) || ''),
+      );
+    }
     if (/CUDA out of memory|OutOfMemoryError/i.test(detail))
       throw new Error('MiniMax H3 显存不足，请等待其他 GPU 任务结束后重试。');
     const cause = detail

@@ -1,9 +1,11 @@
 """Offline MiniMax H3 FL2VA. Supply two RGBA keyframes and return only silent RGBA frames."""
+import faulthandler
 import json
 import os
 from pathlib import Path
 import sys
 
+import torch
 import numpy as np
 from PIL import Image
 
@@ -48,9 +50,16 @@ def separate(im, channel):
 
 def main(config):
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", MODELSCOPE_OFFLINE="1")
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     root = Path(config["root"])
-    sys.path.insert(0, str(root / 'DiffSynth-Studio'))
+    # Prefer the DiffSynth wheel tested with this interpreter. Keep an offline
+    # checkout as fallback, without mixing installed and source dependencies.
+    import importlib.util
+    if importlib.util.find_spec('diffsynth') is None:
+        sys.path.insert(0, str(root / 'DiffSynth-Studio'))
+    if sys.platform == 'win32':
+        # Keep weight mappings alive throughout this single inference process.
+        # https://github.com/modelscope/DiffSynth-Studio/issues/1563
+        os.environ["DIFFSYNTH_DISK_MAP_BUFFER_SIZE"] = "200000000000"
     stills = [load_still(name) for name in ("first.png", "last.png")]
     if stills[0].size != stills[1].size:
         raise ValueError("待机首尾帧画幅不一致。")
@@ -73,7 +82,6 @@ def main(config):
         "动作在画面中段达到最明显的位置，略作停留，随后平稳收回，最后恢复到尾帧的自然待机姿态。"
         "动作幅度适中，双手在画幅内，手指自然，身体重心稳定。无运镜、切镜、道具、文字或水印。无声。"
     )
-    import torch
     from diffsynth.pipelines.minimax_h3_audio_video import MiniMaxH3Pipeline, ModelConfig
     if not torch.cuda.is_available():
         raise RuntimeError("MiniMax H3 检测不到 CUDA，请检查显卡驱动。")
@@ -84,12 +92,16 @@ def main(config):
     for stage in ("offload", "onload", "preparing", "computation"):
         options[stage + "_dtype"] = torch.bfloat16
         options[stage + "_device"] = "cpu" if stage in ("offload", "onload") else "cuda"
-    print("Loading FL2VA", dims, flush=True)
+    # Use the installed torch allocator. Some Windows virtual GPUs do not support
+    # expandable segments. Exercise a small allocation before mapping the weights.
+    torch.ones((32, 32),device="cuda",dtype=torch.bfloat16).sum().item()
+    print("Loading FL2VA", dims, file=sys.stderr, flush=True)
     pipe = MiniMaxH3Pipeline.from_pretrained(
         device="cuda", torch_dtype=torch.bfloat16,
         model_configs=[ModelConfig(path=file, **options) for file in config["weights"]],
         processor_config=ModelConfig(path=config["processor"]), vram_limit=free - 2,
     )
+    print("FL2VA loaded", file=sys.stderr, flush=True)
     # DiffSynth's joint pipeline always calls both output decoders. Disable waveform
     # decoding for this process. No audio is supplied, decoded, saved or muxed.
     pipe.audio_vae.decode_audio = lambda *args, **kwargs: None
@@ -119,4 +131,9 @@ def main(config):
 
 
 if __name__ == "__main__":
-    main(json.loads(Path("motion.json").read_text(encoding="utf8")))
+    with open("native-trace.txt", "w", encoding="utf8") as trace:
+        faulthandler.enable(trace, all_threads=False)
+        try:
+            main(json.loads(Path("motion.json").read_text(encoding="utf8")))
+        finally:
+            faulthandler.disable()
