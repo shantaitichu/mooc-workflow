@@ -68,6 +68,7 @@ function previewAPI(): DesktopAPI {
   return {
     state: async () => read(),
     motionPlacement: async () => null,
+    gesturePreview: unsupported,
     motionJoinPreview: async () => null,
     preparePageJoin: async () => null,
     previewColor: unsupported,

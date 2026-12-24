@@ -11,7 +11,7 @@ def smoother(x):
     return x * x * x * (10.0 + x * (-15.0 + 6.0 * x))
 
 
-def motion_weight(index, count, marker):
+def motion_weight(index, count, marker, gesture=False):
     # Preserve an interior marked gesture even when the visible window was shortened
     # by the page or a neighbouring cue. Markers on frame zero commonly mean "action starts".
     if count <= 2:
@@ -20,8 +20,14 @@ def motion_weight(index, count, marker):
     enter = min(peak, max(1, round(count * 0.24)), 24)
     leave = min(count - 1 - peak, max(1, round(count * 0.30)), 30)
     # A short run of genuine idle at each end preserves both position and velocity.
-    lead = int(enter * 0.40)
-    tail = int(leave * 0.44)
+    if gesture:
+        # Keyframe-guided takes begin and end close to idle. Complete the warp
+        # before the arms separate and only return after the hands come back.
+        enter, leave = min(enter, 16), min(leave, 18)
+        lead, tail = enter // 4, leave // 4
+    else:
+        lead = int(enter * 0.40)
+        tail = int(leave * 0.44)
     if index < enter:
         return smoother((index - lead) / (enter - lead))
     remaining = count - 1 - index
@@ -46,7 +52,7 @@ def remap(plane, coordinates):
     return cv.remap(plane, coordinates, None, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
 
 
-def mix_frame(idle, motion, amount, solver, width, height):
+def mix_frame(idle, motion, amount, solver, width, height, *, linear_alpha=False):
     left, right = planes(idle, width, height), planes(motion, width, height)
     x, y, w, h = cv.boundingRect(cv.max(left[3], right[3]))
     if not w or not h:
@@ -79,7 +85,8 @@ def mix_frame(idle, motion, amount, solver, width, height):
         return result
 
     m, n = inverse_map(a, b, amount), inverse_map(b, a, 1-amount)
-    opacity = smoother(amount)
+    # Keep opacity and warped position in sync during retiming and guided joins.
+    opacity = amount if linear_alpha else smoother(amount)
     output = [np.full_like(plane, base) for plane, base in zip(left, (16, 128, 128, 0))]
 
     def blend(rect, maps, alpha_a, alpha_b, channels):
@@ -149,15 +156,57 @@ def render_motion(config):
             still, action = idle.stdout.read(frame_size), motion.stdout.read(frame_size)
             if len(still) != frame_size or len(action) != frame_size:
                 raise ValueError('Incomplete idle or gesture frame at index ' + str(index))
-            amount = motion_weight(index, count, config['anchor'])
+            guided = config.get('gesture', False)
+            amount = motion_weight(index, count, config['anchor'], guided)
             if amount == 0:
                 result = still
             elif amount == 1:
                 result = action
             else:
-                result = mix_frame(still, action, amount, solver, w, h)
+                result = mix_frame(still, action, amount, solver, w, h, linear_alpha=guided)
             encoder.stdin.write(result)
         encoder.stdin.close()
         if idle.wait() or motion.wait() or encoder.wait():
             raise RuntimeError('FFmpeg could not finish the gesture transition')
 
+
+
+def retime_gesture(config):
+    # Keep both conditioned endpoints. Every output timestamp is evaluated in
+    # source time, including times that would otherwise duplicate a frame.
+    w, h, count = config['width'], config['height'], config['count']
+    out_w, out_h = config['canvas']
+    frame_bytes = w * h * 5 // 2
+    cv.setNumThreads(2)
+    solver = cv.DISOpticalFlow_create(cv.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    ff = [config['ffmpeg'], '-nostdin', '-v', 'error', '-f', 'rawvideo']
+    with ExitStack() as stack:
+        source = stack.enter_context(media_process(ff + [
+            '-pix_fmt', 'rgba', '-s', f'{w}x{h}', '-r', '25', '-i', config['input'],
+            '-an', '-f', 'rawvideo', '-pix_fmt', 'yuva420p', '-'], stdout=subprocess.PIPE))
+        filters = [] if (w, h) == (out_w, out_h) else [
+            '-vf', f'scale={out_w}:{out_h}:flags=lanczos,setsar=1']
+        encoder = stack.enter_context(media_process(ff + [
+            '-pix_fmt', 'yuva420p', '-s', f'{w}x{h}', '-r', '25', '-i', '-',
+            *filters, '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-b:v', '0',
+            '-deadline', 'realtime', '-cpu-used', '6', '-row-mt', '1', '-threads', '4',
+            '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', config['output']], stdin=subprocess.PIPE))
+        left = right = None
+        last = -1
+        for index in range(100):
+            base, fraction = divmod(index * (count - 1), 99)
+            while last < min(count - 1, base + 1):
+                left, right = right, source.stdout.read(frame_bytes)
+                if len(right) != frame_bytes:
+                    raise RuntimeError('Incomplete MiniMax H3 frames')
+                last += 1
+            if index == 99:
+                frame = right
+            elif fraction == 0:
+                frame = left
+            else:
+                frame = mix_frame(left, right, fraction / 99, solver, w, h, linear_alpha=True)
+            encoder.stdin.write(frame)
+        encoder.stdin.close()
+        if source.wait() or encoder.wait():
+            raise RuntimeError('Could not resample MiniMax H3 frames')

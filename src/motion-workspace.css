@@ -440,3 +440,20 @@
 .gesture-fields label { display: grid; gap: 6px; align-content: start; }
 .gesture-fields textarea { min-height: 62px; resize: vertical; }
 @media (max-width: 950px) { .gesture-fields { grid-template-columns: 1fr; } }
+
+.gesture-preview {
+  width: min(680px, 90vw);
+  padding: 18px;
+  border: 1px solid #d9e4dd;
+  border-radius: 12px;
+  color: inherit;
+  box-shadow: 0 14px 54px #112d3140;
+}
+.gesture-preview::backdrop { background: #182f3680; }
+.gesture-preview header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gesture-preview p { color: #53695f; font-size: 13px; margin: 12px 0; }
+.motion-item .gesture-preview video {
+  height: min(65vh, 640px);
+  background: #e5ece9;
+  border-radius: 8px;
+}

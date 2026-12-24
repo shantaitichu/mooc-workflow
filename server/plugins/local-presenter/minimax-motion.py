@@ -67,6 +67,8 @@ def main(config):
     if max(w, h) > 3 * min(w, h):
         raise ValueError("待机画幅过窄，建议使用方形或常规横竖画幅。")
     dims = tuple(max(32, round(n * config["longEdge"] / max(w, h) / 32) * 32) for n in (w, h))
+    if (w, h) == (960, 960) and dims != (960, 960):
+        raise ValueError("960 方形待机必须使用原生 960 × 960 推理。")
     channel = choose_screen(stills)
     screen = (0, 255, 0) if channel == 1 else (0, 0, 255)
     color = '绿色' if channel == 1 else '蓝色'
@@ -74,12 +76,12 @@ def main(config):
     for im in stills:
         bg = Image.new("RGB", im.size, screen)
         bg.paste(im, mask=im.getchannel('A'))
-        keys.append(bg.resize(dims, Image.Resampling.LANCZOS))
+        keys.append(bg if dims == bg.size else bg.resize(dims, Image.Resampling.LANCZOS))
     prompt = (
         "真实摄影，固定机位的教学演示，单个连续镜头。保持首尾帧中同一位讲师的面容、发型、服装、"
         f"光照、人物大小和构图，背景始终为均匀纯{color}幕布。讲师自然地看着镜头，嘴唇自然闭合。"
-        f"起初保持第一帧的待机姿态，随后自然地完成一次动作：{config['description']}。"
-        "动作在画面中段达到最明显的位置，略作停留，随后平稳收回，最后恢复到尾帧的自然待机姿态。"
+        f"开头半秒维持第一帧的待机姿态，双手缓慢起势，随后自然地完成一次动作：{config['description']}。"
+        "动作在画面中段达到最明显的位置，略作停留，随后平稳收回，最后半秒已恢复尾帧的自然待机姿态，手臂放松。"
         "动作幅度适中，双手在画幅内，手指自然，身体重心稳定。无运镜、切镜、道具、文字或水印。无声。"
     )
     from diffsynth.pipelines.minimax_h3_audio_video import MiniMaxH3Pipeline, ModelConfig
@@ -96,10 +98,12 @@ def main(config):
     # expandable segments. Exercise a small allocation before mapping the weights.
     torch.ones((32, 32),device="cuda",dtype=torch.bfloat16).sum().item()
     print("Loading FL2VA", dims, file=sys.stderr, flush=True)
+    # DiffSynth limits total resident GPU memory. Leave room for 960px attention and tiled VAE.
+    total = torch.cuda.mem_get_info()[1] / 2**30
     pipe = MiniMaxH3Pipeline.from_pretrained(
         device="cuda", torch_dtype=torch.bfloat16,
         model_configs=[ModelConfig(path=file, **options) for file in config["weights"]],
-        processor_config=ModelConfig(path=config["processor"]), vram_limit=free - 2,
+        processor_config=ModelConfig(path=config["processor"]), vram_limit=max(4, total - 8),
     )
     print("FL2VA loaded", file=sys.stderr, flush=True)
     # DiffSynth's joint pipeline always calls both output decoders. Disable waveform
@@ -115,7 +119,7 @@ def main(config):
 
     video, _ = pipe(
         prompt=prompt, width=dims[0], height=dims[1], num_frames=count,
-        num_inference_steps=config["steps"], seed=config["seed"],
+        num_inference_steps=config["steps"], seed=config["seed"], tiled=True, tile_size=256,
         keyframes=keys, keyframe_indices=[0, -1], progress_bar_cmd=progress,
     )
     if len(video) != count:

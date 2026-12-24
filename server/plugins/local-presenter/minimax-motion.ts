@@ -4,14 +4,15 @@ import { randomInt } from 'node:crypto';
 import { statSync, readFileSync } from 'node:fs';
 import { stat, writeFile, readFile } from 'node:fs/promises';
 import { run } from '../../../desktop/process';
-import { hasMatte, trackEncode } from '../../../desktop/actor-video';
+import { hasMatte } from '../../../desktop/actor-video';
 import { videoClock } from '../../../desktop/media-check';
 import { probe } from '../../../desktop/media';
 import type { GenerationInput } from '../../../shared/types';
 import { indexTtsWorker } from './index-tts-worker';
 
 export const gestureModel = 'minimax-h3-local';
-const steps = 24;
+const steps = 40;
+const interpolator = path.resolve('resources/page-join/page-join.exe');
 const running = new Map<string, string>();
 export function gestureProgress(id: string) {
   const file = running.get(id);
@@ -22,7 +23,7 @@ export function gestureProgress(id: string) {
     const n = Math.min(steps, Number(raw));
     return {
       message:
-        n === steps ? '正在解码视频并分离背景' : '正在生成动作 · 第 ' + (n + 1) + ' / ' + steps + ' 步',
+        n === steps ? '正在解码视频、分离背景并进行光流插帧' : '正在生成动作 · 第 ' + (n + 1) + ' / ' + steps + ' 步',
       fraction: 0.15 + (0.7 * n) / steps,
     };
   } catch {
@@ -43,7 +44,7 @@ function config(env: NodeJS.ProcessEnv) {
     'video_vae_nf4',
     'audio_vae_nf4',
   ].map((name) => path.join(folder, name + '.safetensors'));
-  return { root, python, processor, weights, longEdge: 512, steps };
+  return { root, python, processor, weights, longEdge: 960, steps };
 }
 
 export function gestureIssue(env: NodeJS.ProcessEnv) {
@@ -53,6 +54,7 @@ export function gestureIssue(env: NodeJS.ProcessEnv) {
   const files = [
     python,
     script,
+    interpolator,
     path.join(root, 'DiffSynth-Studio/diffsynth/pipelines/minimax_h3_audio_video.py'),
     ...weights,
     ...[
@@ -92,42 +94,28 @@ export async function encodeGesture(dir: string, ffmpeg: string, ffprobe?: strin
     output = path.join(dir, 'motion.webm');
   if (
     count !== 90 ||
-    ![width, height].every((x) => Number.isInteger(x) && x >= 32 && x <= 512) ||
+    ![width, height].every((x) => Number.isInteger(x) && x >= 32 && x <= 960 && x % 32 === 0) ||
     !Array.isArray(canvas) ||
     canvas.length !== 2 ||
     !canvas.every((x) => Number.isInteger(x) && x >= 64 && x <= 4096) ||
     (await stat(raw)).size !== count * width * height * 4
   )
     throw new Error('MiniMax H3 动作帧不完整。');
-  // Resample all native frames across exactly 4 seconds, without cutting off the return.
-  const size = canvas.map((x) => 2 * Math.ceil(x / 2)).join(':');
-  await run(
-    ffmpeg,
-    [
-      '-nostdin',
-      '-v',
-      'error',
-      '-f',
-      'rawvideo',
-      '-pix_fmt',
-      'rgba',
-      '-s',
-      width + 'x' + height,
-      '-framerate',
-      count + '/4',
-      '-i',
-      raw,
-      '-vf',
-      'fps=25,scale=' + size + ':flags=lanczos,format=yuva420p,setsar=1',
-      ...trackEncode,
-      output,
-    ],
-    { timeoutMs: 600000 },
-  );
+  if (canvas[0] === 960 && canvas[1] === 960 && (width !== 960 || height !== 960))
+    throw new Error('需要原生 960 × 960 动作，已拒绝低分辨率放大。');
+  // Reuse the desktop's bidirectional flow and premultiplied alpha for the
+  // native 17n+5 sequence. Independently interpolating RGB and matte leaves halos.
+  const size = canvas.map((x) => 2 * Math.ceil(x / 2));
+  const spec = path.join(dir, 'retime.json');
+  await writeFile(spec, JSON.stringify({
+    kind: 'retime-gesture', ffmpeg, input: raw, output,
+    width, height, count, canvas: size,
+  }));
+  await run(interpolator, [spec], { timeoutMs: 600000 });
   const info = await probe(output, ffprobe);
   const clock = await videoClock(ffprobe || 'ffprobe', output);
   if (
-    info.hasAudio ||
+    info.width !== size[0] || info.height !== size[1] || info.hasAudio ||
     info.durationMs !== 4000 ||
     clock.frames !== 100 ||
     clock.drift > 1 ||

@@ -1,3 +1,4 @@
+import { GesturePreview } from './GesturePreview';
 import { Duration, Paged } from './Pagination';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Clapperboard, Film, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
@@ -211,7 +212,7 @@ export function MotionWorkspace({
         <section className="card gesture-maker" aria-label="描述生成动作">
           <header>
             <h2>描述生成动作</h2>
-            <span>MiniMax H3 · 本地首尾帧</span>
+            <span>MiniMax H3 · 本地首尾帧 · 40 步</span>
           </header>
           <p>用一句话描述一个手势。讲师从待机姿势开始，在第 2 秒附近完成主要动作，再自然收回。</p>
           <div className="gesture-fields">
@@ -236,7 +237,9 @@ export function MotionWorkspace({
             </label>
           </div>
           <footer>
-            <span>4 秒 · 透明背景 · 无声 · 生成后先验收</span>
+            <span>4 秒 · 25 帧/秒 · 透明背景 · 无声 · 生成后先验收
+              {idle?.info.width === 960 && idle.info.height === 960 && ' · 原生 960 × 960'}
+            </span>
             <button
               className="button primary"
               disabled={
@@ -286,7 +289,7 @@ export function MotionWorkspace({
                     className="alpha-preview"
                     controls
                     muted
-                    loop
+                    loop={!m.h3Prompt}
                     preload="metadata"
                     src={api.mediaUrl(course.id, m.assetId)}
                   />
@@ -301,6 +304,7 @@ export function MotionWorkspace({
                     </button>
                   </div>
                   <p className="gesture-prompt">{m.h3Prompt}</p>
+                  <GesturePreview course={course} motion={m} />
                   <button className="button primary" disabled={!!busy} onClick={() => restore(m)}>
                     验收并加入动作库
                   </button>
@@ -405,7 +409,7 @@ export function MotionWorkspace({
                       className="alpha-preview"
                       controls
                       muted
-                      loop
+                      loop={!m.h3Prompt}
                       preload="metadata"
                       src={api.mediaUrl(course.id, m.assetId)}
                     />
@@ -424,6 +428,7 @@ export function MotionWorkspace({
                         <Trash2 size={15} />
                       </button>
                     </div>
+                    {m.h3Prompt && <GesturePreview course={course} motion={m} />}
                     <OpenMediaLocation courseId={course.id} id={asset.id} />
                     <div className="motion-anchor">
                       <FrameInput

@@ -4,6 +4,7 @@ const call = (method: string, ...args: unknown[]) => ipcRenderer.invoke(`mooc:${
 const api: DesktopAPI = {
   state: () => call('state'),
   motionPlacement: (course, idle, action) => call('motionPlacement', course, idle, action),
+  gesturePreview: (...args) => call('gesturePreview', ...args),
   motionJoinPreview: (...args) => call('motionJoinPreview', ...args),
   preparePageJoin: (id, slide, next, key) => call('preparePageJoin', id, slide, next, key),
   previewColor: (x, y) => call('previewColor', x, y),

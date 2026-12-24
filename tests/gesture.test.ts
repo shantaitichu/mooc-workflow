@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFileSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { priceMicros, readyMotion } from '../shared/domain';
 import type { GenerationInput, CloudJob } from '../shared/types';
 import {
@@ -16,6 +16,7 @@ import {
 import { WorkspaceStore } from '../desktop/store';
 import { MediaEngine, probe } from '../desktop/media';
 import { actorInput } from '../desktop/actor-video';
+import { prepareGesturePreview } from '../desktop/motion-join';
 import { GestureGenerator } from '../desktop/gesture';
 import { run } from '../desktop/process';
 import type { CloudClient } from '../desktop/cloud';
@@ -82,6 +83,12 @@ test(
       copyFileSync(file, target);
       rmSync(file);
     }
+    writeFileSync(path.join(folder, 'frames.json'), JSON.stringify({
+      width: 512, height: 512, count: 90, canvas: [960, 960],
+    }));
+    writeFileSync(path.join(folder, 'frames.rgba'), Buffer.alloc(0));
+    truncateSync(path.join(folder, 'frames.rgba'), 90 * 512 * 512 * 4);
+    await assert.rejects(encodeGesture(folder, ff, fp), /原生 960/);
     const idlePath = path.join(folder, 'idle.webm'),
       result = path.join(folder, 'return.webm');
     await encode(idlePath, true);
@@ -153,6 +160,18 @@ test(
     assert.equal(a[0], b[0]);
     assert.equal(a[99], b[99]);
     assert.notEqual(a[50], b[50]);
+    const rawFrames = await hashes(result);
+    assert.equal(rawFrames.length, 100);
+    assert.equal(rawFrames.filter((hash, i) => i && hash === rawFrames[i - 1]).length, 0);
+    const preview = await prepareGesturePreview(store, id, motion.id, idle.id, ff);
+    const continuous = await hashes(preview.file);
+    assert.equal(continuous.length, 150);
+    for (const i of [0, 24, 25, 26, 123, 124, 125, 149])
+      assert.equal(continuous[i], a[i % 100], 'idle frame ' + i);
+    assert.equal(continuous[75], b[50]);
+    assert.equal((await prepareGesturePreview(store, id, motion.id, idle.id, ff)).key, preview.key);
+    await assert.rejects(prepareGesturePreview(store, id, motion.id, randomUUID(), ff), /待机视频匹配/);
+    assert.equal(store.get(id).speaker.motions.length, 1);
     await generator.restore(id, job);
     assert.equal(store.get(id).speaker.motions.length, 1);
     store.mutate(id, (c) => {

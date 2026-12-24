@@ -1,6 +1,6 @@
 import { pageSize } from '../shared/task-time';
 import type { CloudJob, LedgerEntry, PageResult } from '../shared/types';
-import { motionJoinPath, prepareMotionJoin } from './motion-join';
+import { motionJoinPath, prepareGesturePreview, prepareMotionJoin } from './motion-join';
 import { motionJoinTiming, resolveTrack } from '../shared/motion-track';
 import { getMotionPlacement } from './motion-placement';
 import { pageJoin } from '../shared/page-join';
@@ -92,6 +92,12 @@ async function main() {
       const clip = course.assets.find(a => a.id === action && a.kind === 'video' && a.info.transparent);
       if (!idle || !clip) return null;
       return getMotionPlacement(store, course.id, idle, clip, await media.ffmpeg());
+    },
+    gesturePreview: async (id: unknown, motionId: unknown, idleId: unknown) => {
+      const courseId = z.uuid().parse(id);
+      const { key } = await prepareGesturePreview(store, courseId,
+        z.uuid().parse(motionId), z.uuid().parse(idleId), await media.ffmpeg());
+      return 'mooc://motion-join/' + courseId + '/' + key;
     },
     motionJoinPreview: async (id: unknown, slideId: unknown, cueId: unknown, duration: unknown, track: unknown, idleId: unknown) => {
       const course = store.get(z.uuid().parse(id));

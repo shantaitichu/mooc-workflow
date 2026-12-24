@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fingerprint } from '../shared/domain';
+import { fingerprint, readyMotion } from '../shared/domain';
 import { driverAperture } from '../shared/presenter-frame';
 import type { Asset, MotionAsset } from '../shared/types';
-import { actorInput, fitAction, idlePhaseFrame, nativeTrack, sourceFrame } from './actor-video';
+import { actorInput, actorTrack, fitAction, idlePhaseFrame, nativeTrack, sourceFrame } from './actor-video';
 import { probe } from './media';
 import { getMotionPlacement } from './motion-placement';
 import { run } from './process';
@@ -58,13 +58,12 @@ export async function prepareMotionJoin(
     ? await getMotionPlacement(store, courseId, idle, asset, ffmpeg)
     : undefined;
   const crop = placement ? undefined : driverAperture(canvas, sourceFrame(motionInfo));
-  // H3 returns an upscaled chroma key. Remove the narrow fringe once, before
+  // Remove the narrow native-resolution chroma fringe once, before
   // blending, leaving the original idle frames and all subsequent joins untouched.
   const cleanKey = rawGestureFile && motion.h3Prompt;
-  const wide = Math.min(canvas.width,canvas.height) >= 800;
   const shrink = ',erosion=threshold0=0:threshold1=0:threshold2=0';
   const edge = cleanKey
-    ? shrink.repeat(wide ? 2 : 1) + ',gblur=planes=8:sigma=' + (wide ? '1.2' : '0.7')
+    ? shrink + ',gblur=planes=8:sigma=0.7'
     : '';
   const spec = {
     ...canvas,
@@ -72,6 +71,7 @@ export async function prepareMotionJoin(
     phaseFrame: idlePhaseFrame(start, idleInfo.durationMs),
     inMs: clip.inMs ?? 0,
     speed: clip.sourceMs ? Math.min(1, frames * 40 / clip.sourceMs) : 1,
+    ...(motion.h3Prompt ? { gesture: true } : {}),
     anchor: clip.anchorMs == null ? null : Math.round(clip.anchorMs / 40),
     idleFilter: nativeTrack,
     motionFilter: fitAction(canvas, crop, placement) + edge,
@@ -128,3 +128,42 @@ export async function prepareMotionJoin(
   return job;
 }
 
+
+
+// Place the gesture on a six-second idle track using production's phase and
+// timing. The preview never changes the four-second asset or its cue offsets.
+export async function prepareGesturePreview(
+  store: WorkspaceStore, courseId: string, motionId: string, idleId: string, ffmpeg: string,
+): Promise<Prepared> {
+  const course = store.get(courseId);
+  const motion = course.speaker.motions.find(m => m.id === motionId);
+  const idle = course.assets.find(a => a.id === idleId && a.id === course.speaker.idleAssetId);
+  const action = course.assets.find(a => a.id === motion?.assetId);
+  if (!motion?.h3Prompt || !readyMotion(course, motion) || action?.info.durationMs !== 4000 ||
+      !idle?.info.durationMs || idle.kind !== 'video' || !idle.info.transparent)
+    throw new Error('请先保存并确认动作与当前待机视频匹配。');
+  const startMs = 1000, durationMs = 4000, totalMs = 6000;
+  const joined = await prepareMotionJoin(store, courseId, idle, motion, action,
+    { startMs, durationMs, anchorMs: motion.anchorMs ?? 2000 }, ffmpeg);
+  const key = fingerprint({ kind: 'gesture-preview', joined: joined.key, startMs, totalMs });
+  const file = motionJoinPath(store, courseId, key);
+  if (existsSync(file)) return { key, file };
+  const current = pending.get(file);
+  if (current) return current;
+  const generate = async () => {
+    const dir = mkdtempSync(path.join(path.dirname(file), '.preview-'));
+    try {
+      const temp = path.join(dir, 'preview.webm');
+      await actorTrack(ffmpeg, store.assetPath(courseId, idle.id), idle.info.durationMs!,
+        sourceFrame(idle.info), [{ file: joined.file, codec: 'vp9', startMs, durationMs }],
+        totalMs, temp, undefined, idle.info.videoCodec);
+      if (!existsSync(file)) renameSync(temp, file);
+      return { key, file };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const job = generate().finally(() => pending.delete(file));
+  pending.set(file, job);
+  return job;
+}

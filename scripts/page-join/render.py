@@ -128,7 +128,10 @@ def main(config):
 if __name__ == "__main__":
     with open(sys.argv[1], encoding="utf-8") as file:
         config = json.load(file)
-    if config.get("kind") == "motion-join":
+    if config.get("kind") == "retime-gesture":
+        from motion_join import retime_gesture
+        retime_gesture(config)
+    elif config.get("kind") == "motion-join":
         from motion_join import render_motion
         render_motion(config)
     else:

@@ -341,6 +341,7 @@ export interface ProductionRequest {
 }
 export interface DesktopAPI {
   state(): Promise<WorkspaceState>;
+  gesturePreview(courseId: string, motionId: string, idleId: string): Promise<string>;
   motionJoinPreview(courseId: string, slideId: string, cueId: string, durationMs: number,
     track: MotionCue[], idleId: string): Promise<{ url: string; key: string } | null>;
   motionPlacement(courseId: string, idleId: string, actionId: string): Promise<import('./presenter-frame').MotionPlacement | null>;
