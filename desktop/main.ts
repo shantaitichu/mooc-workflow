@@ -7,7 +7,6 @@ import { pageJoin } from '../shared/page-join';
 import { joinPath, prepareJoin } from './page-join';
 import { mediaResponse } from './media-response';
 import { captionPng } from './caption-raster';
-import { savedCutFile, splitMotion, suggestMotionCuts } from './speaker-media';
 import { app, BrowserWindow, ipcMain, dialog, protocol, shell } from 'electron';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -22,13 +21,6 @@ import { Production } from './production';
 import { courseSchema, motionTrackSchema, settingsSchema } from '../shared/validation';
 import { fingerprint, normalizeCourseTitle, readyMotion } from '../shared/domain';
 import type { Course, Capabilities, AssetKind, ExportOptions } from '../shared/types';
-
-const motionCutSchema = z.object({
-  sourceId: z.uuid(),
-  name: z.string().trim().max(60),
-  startMs: z.number().int().nonnegative(),
-  endMs: z.number().int().positive(),
-});
 
 const pageIndex = z.number().int().min(0).max(1000000).default(0);
 function legacyPage<T>(rows: T[], page: number) {
@@ -351,24 +343,20 @@ async function main() {
         password: z.string().min(12).parse(password),
       }),
     generateIdle: (id: unknown) => production.generateIdle(z.uuid().parse(id)),
-    importActorVideo: async (id: unknown, asset: unknown, role: unknown) => {
-      const result = await production.importActorVideo(
-        z.uuid().parse(id), z.uuid().parse(asset), z.enum(['reference', 'idle']).parse(role),
-      );
+    importIdleVideo: async (id: unknown, asset: unknown) => {
+      const result = await production.importIdleVideo(z.uuid().parse(id), z.uuid().parse(asset));
       changed();
       return result;
     },
     prepareActorVideo: async (id: unknown, asset: unknown, role: unknown, motionId?: unknown) => {
       const courseId = z.uuid().parse(id);
       const assetId = z.uuid().parse(asset);
-      if (role === 'reference' || role === 'idle') {
-        const slot = role === 'idle' ? 'idleAssetId' : 'videoAssetId';
-        if (store.get(courseId).speaker[slot] !== assetId) throw new Error('人物视频已更换，请重试。');
-      }
+      if (role === 'idle' && store.get(courseId).speaker.idleAssetId !== assetId)
+        throw new Error('待机视频已更换，请重试。');
       const result = await production.prepareActorVideo(
         courseId,
         assetId,
-        z.enum(['reference', 'idle', 'candidate']).parse(role),
+        z.enum(['idle', 'candidate']).parse(role),
         z.uuid().optional().parse(motionId),
       );
       changed();
@@ -379,22 +367,8 @@ async function main() {
       changed();
       return result;
     },
-    createMotionFromCut: (id: unknown, cut: unknown, budget: unknown) =>
-      production.createMotionFromCut(
-        z.uuid().parse(id),
-        motionCutSchema.parse(cut),
-        z.number().int().nonnegative().parse(budget),
-      ),
-    addLocalMotion: (id: unknown, item: unknown, kind: unknown) =>
-      production.addLocalMotion(z.uuid().parse(id), z.uuid().parse(item), z.enum(['cut', 'video']).parse(kind)),
-    suggestMotionCuts: async (id: unknown) =>
-      suggestMotionCuts(store, z.uuid().parse(id), await media.ffmpeg()),
-    splitMotion: async (id: unknown, range?: unknown) => {
-      const cut = motionCutSchema.optional().parse(range);
-      const c = await splitMotion(store, z.uuid().parse(id), await media.ffmpeg(), cut);
-      changed();
-      return c;
-    },
+    addLocalMotion: (id: unknown, item: unknown) =>
+      production.addLocalMotion(z.uuid().parse(id), z.uuid().parse(item)),
     voices: () => cloud.request('/voices'),
     selectVoice: async (id: unknown, voiceId: unknown) => {
       const courseId = z.uuid().parse(id),
@@ -488,12 +462,8 @@ async function main() {
       exported.add(file);
       return file;
     },
-    openMediaLocation: async (course: unknown, kind: unknown, item: unknown) => {
-      const courseId = z.uuid().parse(course);
-      const id = z.uuid().parse(item);
-      const file = z.enum(['asset', 'cut']).parse(kind) === 'cut'
-        ? await savedCutFile(store, courseId, id, () => media.ffmpeg())
-        : store.assetPath(courseId, id);
+    openMediaLocation: async (course: unknown, item: unknown) => {
+      const file = store.assetPath(z.uuid().parse(course), z.uuid().parse(item));
       if (!statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('素材文件已移动或删除。');
       shell.showItemInFolder(file);
     },

@@ -19,9 +19,9 @@
 - **私有对象存储。** 在 `.env` 配置 `S3_BUCKET`、`S3_REGION` 和适用于该存储的 S3 兼容端点及凭据（`S3_ENDPOINT`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`）。后台为需要的对象生成限时读取地址。
 - **已有公网 HTTPS 下载服务。** 将 `PUBLIC_BASE_URL` 设为反向代理域名，例如 `https://media.example.org`，把该域名的 `GET /files/:id` 连同签名查询串转发到本地后台。客户端继续连接 `127.0.0.1`。仅填写本机地址时，远端模型无法下载素材。
 
-保存后重启本地后台。动作素材页会根据已登录后台的模型目录提示缺项。查询配置状态本身不会调用生成接口或产生费用。
+保存后重启本地后台。以上云端配置适用于 Dreamactor，使用本地 MiniMax H3 生成动作无需配置这些服务。
 
-客户端将所选手势和当前待机组成 6 至 30 秒的动作模板，以待机中的人物画面作为参考图。直连请求把模板 URL 放入 `video_url`、参考图放入 `image_urls`，后台按上传模板的实测时长报价。独立内置预设仍使用对应的六秒 HTTPS 模板地址，截取自己的动作素材可以留空全部 `MOTION_TEMPLATE_*_URL`。
+使用参考视频调用 Dreamactor 时，客户端将参考动作和当前待机组成 6 至 30 秒的动作模板，以待机中的人物画面作为参考图。直连请求把模板 URL 放入 `video_url`、参考图放入 `image_urls`，后台按上传模板的实测时长报价。独立内置预设仍使用对应的六秒 HTTPS 模板地址，使用参考视频时可以留空全部 `MOTION_TEMPLATE_*_URL`。
 
 Dreamactor 支持一张图和一段动作视频作为输入。成片的接入与回落由模板引导，输出时应用的首尾过渡使用当前待机。评估自然度时应回放手腕轨迹、站姿和服装边缘。[火山动作模仿 2.0 接口](https://docs.volcengine.com/docs/jimeng-ai/action-imitation-20-interface-documentation?lang=zh)
 

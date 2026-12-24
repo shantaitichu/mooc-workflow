@@ -26,7 +26,7 @@ import { useTimelineView } from './useTimelineView';
 import { useTrackHistory } from './useTrackHistory';
 import { useTrackDrag, type Clip, type DropPoint } from './useTrackDrag';
 import { cuePosition } from '../shared/timeline-view';
-import { FrameInput } from './MotionTrim';
+import { FrameInput } from './FrameInput';
 import type { Course } from '../shared/types';
 import { api } from './api';
 import type { EditTransport } from './useEditTransport';
@@ -485,7 +485,7 @@ export function EditTimeline({
             <small>
               {lib.length
                 ? '拖到人物动作轨，或点击插入播放头位置'
-                : '在「动作素材」中把选段加入动作库，即可拖入此轨。'}
+                : '在「动作素材」中将动作加入动作库，再拖到这里。'}
             </small>
           </div>
           <div className="motion-palette">

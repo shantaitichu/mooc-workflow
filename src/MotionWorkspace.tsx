@@ -1,21 +1,13 @@
 import { GesturePreview } from './GesturePreview';
 import { Duration, Paged } from './Pagination';
 import { useEffect, useState } from 'react';
-import { ArrowRight, Clapperboard, Film, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
-import type {
-  LocalModelStatus,
-  LocalTask,
-  Course,
-  MotionAsset,
-  MotionCut,
-  SavedMotionCut,
-} from '../shared/types';
+import { ArrowRight, Clapperboard, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
+import type { LocalModelStatus, LocalTask, Course, MotionAsset } from '../shared/types';
 import { readyMotion } from '../shared/domain';
 import { removeLibraryMotion } from '../shared/edit-timeline';
-import { FrameInput, MotionTrim } from './MotionTrim';
-import { SavedCutList } from './SavedCutList';
+import { FrameInput } from './FrameInput';
 import { OpenMediaLocation } from './OpenMediaLocation';
-import { findSavedCut, snapMs } from '../shared/motion-track';
+import { snapMs } from '../shared/motion-track';
 import { api } from './api';
 import './motion-workspace.css';
 
@@ -25,7 +17,6 @@ interface Props {
   activeTask?: LocalTask;
   course: Course;
   accountId?: string;
-  cloudUrl: string;
   busy: string;
   run: (label: string, action: (course: Course) => Promise<void>) => Promise<void>;
   goTo: (view: 'speaker' | 'editor' | 'settings') => void;
@@ -74,53 +65,19 @@ export function MotionWorkspace({
   h3,
   activeTask,
   accountId,
-  cloudUrl,
   busy,
   run,
   goTo,
 }: Props) {
-  const source = course.assets.find((a) => a.id === course.speaker.videoAssetId);
   const idle = course.assets.find((a) => a.id === course.speaker.idleAssetId && a.info.transparent);
   const [description, setDescription] = useState('');
   const [gestureName, setGestureName] = useState('');
-  const [check, setCheck] = useState(0);
-  const [serviceProblem, setServiceProblem] = useState('正在检查动作服务…');
   const [message, setMessage] = useState('');
-  const [suggestions, setSuggestions] = useState<MotionCut[]>([]);
-  const [selected, setSelected] = useState<MotionCut>();
   useEffect(() => {
-    setSelected(undefined);
-    setSuggestions([]);
     setMessage('');
-  }, [course.speaker.id, source?.id]);
-  useEffect(() => {
-    let active = true;
-    if (localPresenter) return;
-    if (!accountId) {
-      setServiceProblem('请先在设置中登录本地后台，连接动作服务。');
-      return;
-    }
-    setServiceProblem('正在检查动作服务…');
-    void api
-      .cloudOverview()
-      .then(({ models }) => {
-        if (!active) return;
-        const missing = [
-          ['dreamactor-2.0', 'Dreamactor 动作模仿'],
-          ['mediakit-matte-portrait-video', 'MediaKit 视频抠像'],
-        ].flatMap(([id, name]) => {
-          const model = models.find((item) => item.id === id);
-          return model?.available ? [] : [name + '：' + (model?.reason || '后台未提供此模型')];
-        });
-        setServiceProblem(missing.join('；'));
-      })
-      .catch((e) => {
-        if (active) setServiceProblem('无法读取动作服务状态。' + e.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [accountId, cloudUrl, check, localPresenter]);
+    setDescription('');
+    setGestureName('');
+  }, [course.speaker.id]);
 
   const available = course.speaker.motions.filter((m) => m.reviewed && readyMotion(course, m));
   const pending = course.speaker.motions
@@ -141,51 +98,6 @@ export function MotionWorkspace({
       const next = structuredClone(c);
       removeLibraryMotion(next, motion.id);
       await api.saveCourse(next);
-    });
-  }
-  const suggest = () => {
-    setMessage('');
-    void run('识别动作选段', async (c) => {
-      const cuts = await api.suggestMotionCuts(c.id);
-      setSuggestions(cuts);
-      if (cuts.length) setSelected({ ...cuts[0] });
-      else setMessage('未找到明显的动作分界，可直接在时间线上选择。');
-    });
-  };
-  const generate = (cut: MotionCut, budget: number) => {
-    setMessage('');
-    void run('正在生成衔接动作', async (c) => {
-      try {
-        await api.createMotionFromCut(c.id, cut, budget);
-        setMessage('「' + cut.name + '」已加入动作库，可在课程制作中拖入动作轨道。');
-      } catch (e) {
-        setMessage(e instanceof Error ? e.message : String(e));
-        throw e;
-      }
-    });
-  };
-  function saveCut(cut: MotionCut) {
-    void run('保存选段', async (c) => {
-      if (c.speaker.id !== course.speaker.id || c.speaker.videoAssetId !== cut.sourceId)
-        throw new Error('人物动作视频已更换，请重新选择片段。');
-      const existing = findSavedCut(c, cut);
-      if (existing) {
-        setMessage('此时间范围已保存为「' + existing.name + '」。');
-        return;
-      }
-      const next = structuredClone(c);
-      (next.speaker.savedCuts ??= []).push({ ...cut, id: crypto.randomUUID() });
-      await api.saveCourse(next);
-      setMessage('已保存「' + cut.name + '」，可以继续截取下一段。');
-    });
-  }
-  function removeCut(cut: SavedMotionCut) {
-    if (!window.confirm('从已保存选段中删除「' + cut.name + '」？')) return;
-    void run('删除选段', async (c) => {
-      const next = structuredClone(c);
-      next.speaker.savedCuts = next.speaker.savedCuts?.filter((item) => item.id !== cut.id);
-      await api.saveCourse(next);
-      setMessage('已删除选段「' + cut.name + '」。');
     });
   }
   function saveAnchor(id: string, ms: number) {
@@ -324,56 +236,11 @@ export function MotionWorkspace({
           </div>
         </section>
       )}
-      {source?.info.transparent ? (
-        <MotionTrim
-          key={source.id}
-          courseId={course.id}
-          source={source}
-          busy={busy}
-          selection={selected}
-          onCut={saveCut}
-          suggest={suggest}
-          suggestions={suggestions}
-          choose={(cut) => setSelected({ ...cut })}
-          openSource={() => goTo('speaker')}
-        />
-      ) : (
-        <section className="motion-source-empty card">
-          <Film size={32} />
-          <h2>{source ? '人物动作视频需要先抠像' : '先导入人物动作视频'}</h2>
-          <p>
-            在讲师档案导入带透明背景的动作视频即可剪辑。
-            {!localPresenter && '普通视频可在档案中点击「移除视频背景」。'}
-          </p>
-          <button className="button primary" onClick={() => goTo('speaker')}>
-            前往讲师档案 <ArrowRight size={14} />
-          </button>
-        </section>
-      )}
       {message && (
         <p role="status" className="motion-result-message">
           {message}
         </p>
       )}
-      <SavedCutList
-        localPresenter={localPresenter}
-        key={course.speaker.id}
-        course={course}
-        busy={busy}
-        generate={generate}
-        addLocal={(cut) =>
-          void run('加入动作库', async (c) => {
-            await api.addLocalMotion(c.id, cut.id, 'cut');
-            setMessage('「' + cut.name + '」已入库，可设置关键帧后拖入动作轨。');
-          })
-        }
-        remove={removeCut}
-        problem={!idle ? '生成动作前，请在讲师档案设置动态待机视频。' : serviceProblem}
-        connectionAction={
-          !idle ? () => goTo('speaker') : !accountId ? () => goTo('settings') : () => setCheck((x) => x + 1)
-        }
-        connectionLabel={!idle ? '设置待机' : !accountId ? '前往设置' : '刷新服务状态'}
-      />
       <section className="motion-shelf" aria-label="动作库">
         <header>
           <h2>
@@ -382,17 +249,18 @@ export function MotionWorkspace({
           <button
             className="button"
             disabled={!!busy}
+            title="选择已剪好的透明背景视频，直接加入动作库"
             onClick={() =>
-              void run('导入动作片段', async (c) => {
+              void run('导入成品动作', async (c) => {
                 const result = await api.importAsset(c.id, 'video');
                 if (result) {
-                  await api.addLocalMotion(c.id, result.asset.id, 'video');
+                  await api.addLocalMotion(c.id, result.asset.id);
                   setMessage('片段已加入动作库。');
                 }
               })
             }
           >
-            导入透明视频片段
+            导入成品动作
           </button>
           <button className="button" onClick={() => goTo('editor')}>
             去课程编排 <ArrowRight size={14} />
@@ -479,7 +347,7 @@ export function MotionWorkspace({
         ) : (
           <div className="motion-shelf-empty">
             <FolderOpen size={22} />
-            <span>生成完成的动作会出现在这里，可拖入课程制作的动作轨道。</span>
+            <span>{localPresenter ? '验收生成的动作或导入成品动作后，即可在课程制作中编排。' : '导入成品动作后，即可在课程制作中编排。'}</span>
           </div>
         )}
       </section>
@@ -490,8 +358,6 @@ export function MotionWorkspace({
             <Paged label="历史动作" rows={archived} size={6}>
               {(m) => {
                 const asset = course.assets.find((a) => a.id === m.assetId);
-                const range = m.sourceClip?.split(':');
-                const editable = range?.length === 3 && range[0] === source?.sha256;
                 return (
                   <article className="motion-item" key={m.id}>
                     {asset?.info.transparent && (
@@ -520,22 +386,6 @@ export function MotionWorkspace({
                     {readyMotion(course, m) ? (
                       <button className="button" disabled={!!busy} onClick={() => restore(m)}>
                         加入动作库
-                      </button>
-                    ) : editable && source && range ? (
-                      <button
-                        className="button"
-                        disabled={!!busy}
-                        onClick={() => {
-                          setSelected({
-                            sourceId: source.id,
-                            startMs: Math.round(+range[1] * 1000),
-                            endMs: Math.round(+range[2] * 1000),
-                            name: m.name,
-                          });
-                          document.querySelector('.motion-trim')?.scrollIntoView({ block: 'center' });
-                        }}
-                      >
-                        载入原选段
                       </button>
                     ) : (
                       !localPresenter &&

@@ -225,6 +225,13 @@ try {
   assert((await sel('.video-lane button').count()) < 10);
 
   console.log('PASS drag page/voice/motion, undo, redo, zoom, windowing, delete');
+  await btn('讲师档案').click();
+  await btn('导入动态待机视频').waitFor();
+  assert.equal(await sel('.lecturer-media .media-tile').count(), 3);
+  assert.doesNotMatch(await sel('.secondary-page').innerText(), /人物动作视频|选段/);
+  await btn('动作素材').click();
+  await btn('导入成品动作').waitFor();
+  assert.doesNotMatch(await sel('.secondary-page').innerText(), /人物动作视频|选段|描述生成动作/);
   assert.deepEqual(errors, []);
 } finally {
   await app

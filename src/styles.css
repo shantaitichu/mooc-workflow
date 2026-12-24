@@ -1958,7 +1958,6 @@ button:disabled {
   background: #f8fbf9;
 }
 .motion-console header,
-.motion-trim header,
 .motion-ruler,
 .track-tools {
   display: flex;
@@ -1967,7 +1966,6 @@ button:disabled {
   gap: 8px;
 }
 .motion-console small,
-.motion-trim small,
 .motion-ruler,
 .track-tools span {
   font-size: 11px;
@@ -1997,8 +1995,7 @@ button:disabled {
   margin-top: 8px;
   font-family: monospace;
 }
-.motion-rail,
-.trim-strip {
+.motion-rail {
   position: relative;
   overflow: hidden;
   border: 1px solid #b3c7bd;
@@ -2045,59 +2042,8 @@ button:disabled {
 .track-tools input[type='number'] {
   width: 65px;
 }
-.motion-trim {
-  margin: 12px 0;
-}
-.trim-player {
-  display: block;
-  width: 100%;
-  height: 220px;
-  object-fit: contain;
-  background: #182821;
-}
-.trim-strip {
-  height: 58px;
-  margin: 10px 0;
-  touch-action: none;
-  user-select: none;
-}
-.trim-film {
-  display: flex;
-  height: 100%;
-  width: 100%;
-  pointer-events: none;
-}
-.trim-film video {
-  width: 16.6667%;
-  height: 100%;
-  object-fit: cover;
-}
-.trim-region {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border: 3px solid #72d6a7;
-  box-shadow: 0 0 0 100vw #10262088;
-  pointer-events: none;
-}
-.trim-handle {
-  position: absolute;
-  top: 0;
-  height: 100%;
-  background: #85e0b5;
-  color: #143e2b;
-  width: 19px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  cursor: ew-resize;
-}
-.trim-handle.end {
-  transform: translateX(-100%);
-}
 
 .media-source video.alpha-preview,
-.motion-library video.alpha-preview,
-.motion-trim video.trim-player {
+.motion-library video.alpha-preview {
   background: repeating-conic-gradient(#e7ece9 0% 25%, #c4cec9 0% 50%) 50% / 18px 18px;
 }

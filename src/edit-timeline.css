@@ -302,34 +302,6 @@
 .wide-editor .preview-viewport {
   width: min(100%, 80vh, 871px);
 }
-.motion-trim .trim-region {
-  border: 0;
-  border-block: 1px solid #72d6a7;
-}
-.motion-trim .trim-handle {
-  top: 0;
-  height: 100%;
-  width: 12px;
-  transform: translateX(-50%);
-  cursor: ew-resize;
-  z-index: 3;
-  background: transparent;
-}
-.trim-handle::after {
-  content: '';
-  display: block;
-  position: absolute;
-  left: 50%;
-  height: 100%;
-  width: 2px;
-  background: #9effd4;
-  box-shadow: 0 0 2px #174b3b;
-  transform: translateX(-50%);
-}
-.trim-handle.end::after {
-  margin-left: -1px;
-}
-
 .edit-console {
   container-type: inline-size;
   user-select: none;

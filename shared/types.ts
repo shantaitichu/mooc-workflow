@@ -135,11 +135,13 @@ export interface SpeakerProfile {
   name: string;
   imageAssetId?: string;
   originalPortraitId?: string;
+  /** Legacy action footage retained for existing projects and unfinished jobs. */
   videoAssetId?: string;
   voiceAssetId?: string;
   voiceIds: Partial<Record<SpeechModel, string>>;
   voiceSignatures?: Partial<Record<SpeechModel, string>>;
   motions: MotionAsset[];
+  /** Legacy selections may still be referenced by saved motions. */
   savedCuts?: SavedMotionCut[];
 }
 export interface Artifact {
@@ -378,18 +380,15 @@ export interface DesktopAPI {
   selectVoice(courseId: string, voiceId: string): Promise<Course>;
   previewVoice(courseId: string): Promise<string>;
   generateIdle(courseId: string): Promise<void>;
-  importActorVideo(courseId: string, assetId: string, role: 'reference' | 'idle'): Promise<string>;
+  importIdleVideo(courseId: string, assetId: string): Promise<string>;
   prepareActorVideo(
     courseId: string,
     assetId: string,
-    role: 'reference' | 'idle' | 'candidate',
+    role: 'idle' | 'candidate',
     motionId?: string,
   ): Promise<string>;
   cutPortrait(courseId: string, assetId: string): Promise<string>;
-  createMotionFromCut(courseId: string, cut: MotionCut, budgetMicros: number): Promise<Course>;
-  addLocalMotion(courseId: string, id: string, kind: 'cut' | 'video'): Promise<Course>;
-  suggestMotionCuts(courseId: string): Promise<MotionCut[]>;
-  splitMotion(courseId: string, cut?: MotionCut): Promise<Course>;
+  addLocalMotion(courseId: string, assetId: string): Promise<Course>;
   cloneVoice(courseId: string): Promise<void>;
   deleteVoices(courseId: string): Promise<void>;
   generateGesture(courseId: string, description: string, name: string): Promise<string>;
@@ -403,7 +402,7 @@ export interface DesktopAPI {
   stopTask(id: string): Promise<void>;
   exportCourse(courseId: string, options: ExportOptions): Promise<string | null>;
   openExport(path: string): Promise<void>;
-  openMediaLocation(courseId: string, kind: 'asset' | 'cut', id: string): Promise<void>;
+  openMediaLocation(courseId: string, assetId: string): Promise<void>;
   mediaUrl(courseId: string, assetId: string): string;
   onChange(callback: () => void): () => void;
 }

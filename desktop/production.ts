@@ -7,7 +7,6 @@ import { frameMs, maxFrameDrift } from '../shared/media-time';
 import { getMotionPlacement } from './motion-placement';
 import { prepareMotionJoin } from './motion-join';
 import { prepareJoin } from './page-join';
-import { savedCutFile } from './speaker-media';
 import { narrationDurations } from '../shared/edit-timeline';
 import { cleanPageModel, pageJoin } from '../shared/page-join';
 import {
@@ -86,7 +85,7 @@ export class Production {
   private checked = new WeakMap<Course, Map<string,string>>();
   private batchIds = new WeakMap<Course, string>();
   private speechReferences = new WeakMap<Course, { asset: string; scope: string; expires: number }>();
-  private cutting = new Map<string, { selectionKey: string; result: Promise<Course> }>();
+
   private active = new Map<string, AbortController>();
   constructor(
     readonly store: WorkspaceStore,
@@ -760,7 +759,7 @@ export class Production {
     if (localVideo) {
       const reference = heyGemSource(course);
       if (reference) return reference;
-      throw new Error('请在讲师档案导入清晰正面照片、待机视频或人物动作视频，再生成 HeyGem 人物。');
+      throw new Error('请在讲师档案导入清晰正面照片或动态待机视频，再生成 HeyGem 人物。');
     }
     const asset = course.assets.find((a) => a.id === course.speaker.idleAssetId);
     if (!asset?.info.transparent || !asset.info.durationMs)
@@ -848,33 +847,31 @@ export class Production {
     return this.store.addAsset(courseId, out, 'video', { ...info, transparent: true }, displayName);
   }
 
-  async addLocalMotion(courseId: string, id: string, kind: 'cut' | 'video') {
+  async addLocalMotion(courseId: string, id: string) {
     const course = this.store.get(courseId);
-    const cut = kind === 'cut' ? course.speaker.savedCuts?.find(c => c.id === id) : undefined;
-    if (kind === 'cut' && !cut) throw new Error('选段已删除，请重新选择。');
-    const source = course.assets.find(a => a.id === (cut?.sourceId ?? id) && a.kind === 'video');
+    const source = course.assets.find(a => a.id === id && a.kind === 'video');
     if (!source) throw new Error('动作源视频缺失。');
-    const key = fingerprint({ localMotion: source.sha256, start: cut?.startMs, end: cut?.endMs });
+    const key = fingerprint({ localMotion: source.sha256 });
     if (course.speaker.motions.some(m => m.origin === 'local' && m.sourceClip === key)) return course;
     const ffmpeg = await this.media.ffmpeg();
-    const input = cut ? await savedCutFile(this.store, courseId, id, async () => ffmpeg) : this.store.assetPath(courseId, id);
+    const input = this.store.assetPath(courseId, id);
     const info = await probe(input, this.store.settings().ffprobePath);
     if (!info.durationMs || info.durationMs < 40 || info.durationMs > maxPresenterVideoMs) throw new Error('请选择一帧至 5 分钟的动作片段。');
-    const name = (cut?.name ?? path.parse(source.name).name).slice(0, 60);
+    const name = path.parse(source.name).name.slice(0, 60);
     const dir = mkdtempSync(path.join(tmpdir(), 'mooc-library-'));
     try {
       const asset = await this.saveTransparentVideo(courseId, input, info.videoCodec, info.durationMs, dir, name + '.webm', ffmpeg);
       const result = this.store.mutate(courseId, c => {
-        if (c.speaker.id !== course.speaker.id || (cut && !c.speaker.savedCuts?.some(x => x.id === id && x.sourceId === cut.sourceId && x.startMs === cut.startMs && x.endMs === cut.endMs))) throw new Error('讲师或选段已更换，请重试。');
+        if (c.speaker.id !== course.speaker.id) throw new Error('讲师已更换，请重试。');
         if (c.speaker.motions.some(m => m.origin === 'local' && m.sourceClip === key)) return;
         if (c.speaker.motions.length >= 100) throw new Error('动作库已满。');
-        c.speaker.motions.push({ id: randomUUID(), assetId: asset.id, name, sourceClip: key, cutId: cut?.id, origin: 'local', preset: 'explain', reviewed: true, loopable: false, startPose: '', endPose: '', createdAt: new Date().toISOString() });
+        c.speaker.motions.push({ id: randomUUID(), assetId: asset.id, name, sourceClip: key, origin: 'local', preset: 'explain', reviewed: true, loopable: false, startPose: '', endPose: '', createdAt: new Date().toISOString() });
       });
       this.change();
       return result;
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
-  async importActorVideo(courseId: string, assetId: string, role: 'reference' | 'idle') {
+  async importIdleVideo(courseId: string, assetId: string) {
     const course = this.store.get(courseId);
     const source = course.assets.find((a) => a.id === assetId && a.kind === 'video');
     const duration = source?.info.durationMs ?? 0;
@@ -894,19 +891,18 @@ export class Production {
         rmSync(dir, { recursive: true, force: true });
       }
     }
-    const slot = role === 'idle' ? 'idleAssetId' : 'videoAssetId';
     this.store.mutate(courseId, (c) => {
-      if (c.speaker.id !== course.speaker.id || c.speaker[slot] !== course.speaker[slot])
-        throw new Error('导入期间讲师或人物视频已更换，请重试。');
+      if (c.speaker.id !== course.speaker.id || c.speaker.idleAssetId !== course.speaker.idleAssetId)
+        throw new Error('导入期间讲师或待机视频已更换，请重试。');
       c.assets.find((a) => a.id === source.id)!.info.transparent = transparent;
-      c.speaker[slot] = selected.id;
+      c.speaker.idleAssetId = selected.id;
     });
     return selected.id;
   }
   async prepareActorVideo(
     courseId: string,
     assetId: string,
-    role: 'reference' | 'idle' | 'candidate',
+    role: 'idle' | 'candidate',
     motionId?: string,
   ) {
     const course = this.store.get(courseId),
@@ -946,12 +942,11 @@ export class Production {
     }
     this.store.mutate(courseId, (c) => {
       if (c.speaker.id !== course.speaker.id) throw new Error('讲师已更换，请重试');
-      const slot = role === 'idle' ? 'idleAssetId' : 'videoAssetId';
-      if (role !== 'candidate' && c.speaker[slot] !== course.speaker[slot])
-        throw new Error('处理期间人物视频已更换，请按当前素材重试。');
-      if (role === 'reference') c.speaker.videoAssetId = asset.id;
-      else if (role === 'idle') c.speaker.idleAssetId = asset.id;
-      else {
+      if (role === 'idle') {
+        if (c.speaker.idleAssetId !== course.speaker.idleAssetId)
+          throw new Error('处理期间待机视频已更换，请按当前素材重试。');
+        c.speaker.idleAssetId = asset.id;
+      } else {
         const m = c.speaker.motions.find((m) => m.id === motionId);
         if (motionId && m?.assetId !== assetId) throw new Error('原动作已删除或更换，请刷新动作库。');
         if (m) {
@@ -976,12 +971,10 @@ export class Production {
   }
   async generateIdle(courseId: string) {
     const course = this.store.get(courseId);
-    const ref = course.assets.find(
-      (a) => a.id === (course.speaker.idleAssetId ?? course.speaker.videoAssetId),
-    );
+    const ref = course.assets.find((a) => a.id === course.speaker.idleAssetId);
     const portrait = course.speaker.imageAssetId;
     if (!portrait || !ref?.info.transparent)
-      throw new Error('请先导入人物照片和待机参考视频，或在动作素材中选一段自然呼吸作为待机。');
+      throw new Error('请先在讲师档案中导入人物照片和透明的动态待机视频。');
     const folder = mkdtempSync(path.join(tmpdir(), 'mooc-idle-model-'));
     const frame = await this.frame(courseId, ref);
     const budget = { micros: motionCutSpec(120, frame).budgetMicros },
@@ -1084,61 +1077,6 @@ export class Production {
     return this.store.addAsset(course.id, output, 'video', { ...info, transparent: true });
   }
 
-  createMotionFromCut(courseId: string, input: MotionCut, budgetMicros: number): Promise<Course> {
-    const course = this.store.get(courseId);
-    const cut = {
-      sourceId: input.sourceId,
-      name: input.name.trim(),
-      startMs: snapMs(input.startMs),
-      endMs: snapMs(input.endMs),
-    };
-    if (!cut.name || cut.name.length > 60) throw new Error('请输入 1–60 字的动作名称。');
-    const savedCut = findSavedCut(course, cut);
-    const source = course.assets.find((a) => a.id === cut.sourceId && a.kind === 'video');
-    if (
-      (!savedCut && course.speaker.videoAssetId !== cut.sourceId) ||
-      !source?.info.transparent ||
-      !source.info.durationMs
-    )
-      throw new Error('人物动作视频已更换或尚未抠像，请重新选择。');
-    const rangeMs = cut.endMs - cut.startMs;
-    if (input.startMs < 0 || input.endMs > source.info.durationMs || cut.endMs > source.info.durationMs)
-      throw new Error('所选时间超出原视频范围，请重新选择。');
-    motionCutSpec(rangeMs);
-    const idle = this.idle(course);
-    const key = fingerprint({
-      courseId,
-      speaker: course.speaker.id,
-      idle: idle.sha256,
-      cut,
-      source: source.sha256,
-      nativeFrame: 1,
-    });
-    const active = this.cutting.get(courseId);
-    if (active?.selectionKey === key) return active.result;
-    if (active) throw new Error('本课程有动作正在生成，请等待完成后再提交。');
-    const existing = course.speaker.motions.find(
-      (m) => m.origin !== 'local' && readyMotion(course, m) && (m.sourceClip === key || (savedCut && m.cutId === savedCut.id)),
-    );
-    if (existing) {
-      if (savedCut && existing.cutId !== savedCut.id)
-        return Promise.resolve(
-          this.store.mutate(courseId, (c) => {
-            c.speaker.motions.find((m) => m.id === existing.id)!.cutId = savedCut.id;
-          }),
-        );
-      return Promise.resolve(course);
-    }
-    if (course.speaker.motions.length >= 100) throw new Error('动作库已满，请先移除不再使用的动作。');
-    const task = this.renderMotion(course, 'explain', budgetMicros, source.id, cut, key)
-      .then(() => this.store.get(courseId))
-      .finally(() => {
-        this.cutting.delete(courseId);
-      });
-    this.cutting.set(courseId, { selectionKey: key, result: task });
-    return task;
-  }
-
   async startGesture(courseId: string, description: string, name: string) {
     if (!this.store.localModels.some((model) => model.id === 'minimax-h3-local' && model.available))
       throw new Error('当前服务器尚未启用 MiniMax H3 首尾帧模型。');
@@ -1193,18 +1131,7 @@ export class Production {
   }
 
   async motion(courseId: string, preset: MotionPreset, budgetMicros: number, referenceId?: string) {
-    await this.renderMotion(this.store.get(courseId), preset, budgetMicros, referenceId);
-  }
-
-  private async renderMotion(
-    course: Course,
-    preset: MotionPreset,
-    budgetMicros: number,
-    referenceId?: string,
-    cut?: MotionCut,
-    selectionKey?: string,
-  ) {
-    const courseId = course.id,
+    const course = this.store.get(courseId),
       idle = this.idle(course),
       idleFile = this.store.assetPath(courseId, idle.id);
     const ffmpeg = await this.media.ffmpeg();
@@ -1226,8 +1153,8 @@ export class Production {
       let durationMs = 6000;
       if (referenceId) {
         const ref = course.assets.find((a) => a.id === referenceId && a.info.transparent);
-        if (!ref?.info.durationMs) throw new Error('请先完成人物动作视频抠像。');
-        const length = cut ? cut.endMs - cut.startMs : ref.info.durationMs;
+        if (!ref?.info.durationMs) throw new Error('请选择透明背景的参考动作。');
+        const length = ref.info.durationMs;
         durationMs = motionCutSpec(length).driverMs;
         const driver = path.join(dir, 'driver.mp4');
         await guidedTemplate(
@@ -1238,10 +1165,9 @@ export class Production {
           driver,
           idle.info.durationMs!,
           await this.frame(course.id, idle),
-          cut?.startMs,
         );
         if ((await probe(driver, this.store.settings().ffprobePath)).durationMs !== durationMs)
-          throw new Error('动作驱动模板时长与选区不符，请重新选择。');
+          throw new Error('动作驱动模板时长与参考动作不符，请重新选择。');
         driverId = await this.cloud.upload(driver);
       }
       const job = await this.cloud.generate(
@@ -1258,13 +1184,8 @@ export class Production {
             idle: idle.sha256,
             preset,
             referenceId,
-            start: cut?.startMs,
-            end: cut?.endMs,
             version: 5,
-            take: cut
-              ? 0
-              : course.speaker.motions.filter((m) => m.idleHash === idle.sha256 && m.preset === preset)
-                  .length,
+            take: course.speaker.motions.filter((m) => m.idleHash === idle.sha256 && m.preset === preset).length,
           }),
         },
         budget,
@@ -1273,13 +1194,7 @@ export class Production {
       );
       this.store.setRemote('motion-idle:' + job.id, idle.sha256, course.id);
       this.store.setRemote('motion-frame:' + job.id, 'native', course.id);
-      if (cut)
-        this.store.setRemote(
-          'motion-cut:' + job.id,
-          JSON.stringify({ cut, selectionKey, speakerId: course.speaker.id, courseId }),
-          course.id,
-        );
-      await this.finishMotion(course, job, dir, budget, preset, referenceId, cut, selectionKey);
+      await this.finishMotion(course, job, dir, budget, preset, referenceId);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

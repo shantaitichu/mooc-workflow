@@ -1315,7 +1315,7 @@ export default function App() {
                             </select>
                           </Field>
                           {slide.videoModel === 'heygem-local' && <>
-                            <p className="subtle-note">IndexTTS 2 直接使用讲师参考录音配音。HeyGem 依次使用动态待机视频、人物动作视频或清晰的正面照片，保留原背景。</p>
+                            <p className="subtle-note">IndexTTS 2 直接使用讲师参考录音配音。HeyGem 可使用动态待机视频或清晰的正面照片，保留原背景。</p>
                             {!localPresenter && <Button onClick={() => {
                               update(c => {
                                 c.speech.model = 'index-tts2';
@@ -1613,7 +1613,9 @@ export default function App() {
                   {view === 'speaker'
                     ? '一次建立档案，让每堂课都保持熟悉的声音与形象。'
                     : view === 'motions'
-                      ? '从讲师的人物动作视频中选段，将首尾衔接后的动作加入课程。'
+                      ? (localPresenter
+                          ? '用文字描述动作，预览与待机的衔接，验收后加入动作库。'
+                          : '管理动作素材，设置关键帧后即可在课程中编排。')
                       : view === 'tasks'
                         ? '查看生成进度，恢复中断任务，保留每一次完成的素材。'
                         : view === 'billing'
@@ -1673,13 +1675,6 @@ export default function App() {
                           icon: <ImageIcon />,
                         },
                         {
-                          key: 'videoAssetId',
-                          kind: 'video',
-                          name: '人物动作视频',
-                          hint: '最长 5 分钟。透明背景视频导入后即可剪辑。',
-                          icon: <Video />,
-                        },
-                        {
                           key: 'idleAssetId',
                           kind: 'video',
                           name: '动态待机视频',
@@ -1710,7 +1705,7 @@ export default function App() {
                                 <video
                                   className="alpha-preview"
                                   controls
-                                  loop={slot.key === 'idleAssetId'}
+                                  loop
                                   preload="metadata"
                                   src={api.mediaUrl(course.id, asset.id)}
                                 />
@@ -1745,11 +1740,7 @@ export default function App() {
                                   const r = await api.importAsset(c.id, slot.kind);
                                   if (!r) return;
                                   if (slot.kind === 'video') {
-                                    await api.importActorVideo(
-                                      c.id,
-                                      r.asset.id,
-                                      slot.key === 'idleAssetId' ? 'idle' : 'reference',
-                                    );
+                                    await api.importIdleVideo(c.id, r.asset.id);
                                     return;
                                   }
                                   r.course.speaker[slot.key] = r.asset.id;
@@ -1777,16 +1768,13 @@ export default function App() {
                               disabled={
                                 !!busy ||
                                 !course.speaker.imageAssetId ||
-                                !course.assets.find(
-                                  (a) => a.id === (course.speaker.idleAssetId ?? course.speaker.videoAssetId),
-                                )?.info.transparent
+                                !asset?.info.transparent
                               }
                               onClick={() => {
                                 if (
                                   window.confirm(
                                     '用讲师照片复现当前待机参考的动作。生成和抠像预算上限 ' +
-                                    money(motionCutSpec(120, course.assets.find(a => a.id ===
-                                      (course.speaker.idleAssetId ?? course.speaker.videoAssetId))?.info).budgetMicros) + '。',
+                                    money(motionCutSpec(120, asset?.info).budgetMicros) + '。',
                                   )
                                 )
                                   void act('生成动态待机', () =>
@@ -1825,7 +1813,7 @@ export default function App() {
                                 void act('视频抠像', () =>
                                   beforeNative(async (c) => {
                                     if (c.speaker[slot.key] !== asset.id) throw new Error('人物视频已更换，请重试。');
-                                    await api.prepareActorVideo(c.id, asset.id, slot.key === 'idleAssetId' ? 'idle' : 'reference');
+                                    await api.prepareActorVideo(c.id, asset.id, 'idle');
                                   }),
                                 );
                               }}
@@ -1833,13 +1821,13 @@ export default function App() {
                               移除视频背景
                             </button>
                           )}
-                          {asset && asset.info.transparent && slot.key === 'videoAssetId' && (
+                          {localPresenter && slot.key === 'idleAssetId' && asset?.info.transparent && (
                             <button
                               className="text-button"
                               disabled={!!busy}
                               onClick={() => setView('motions')}
                             >
-                              去动作素材剪辑 <ArrowRight size={13} />
+                              去生成动作 <ArrowRight size={13} />
                             </button>
                           )}
                         </section>
@@ -1983,7 +1971,6 @@ export default function App() {
                 key={course.id}
                 course={course}
                 accountId={state.account?.id}
-                cloudUrl={state.settings.cloudUrl}
                 busy={busy ?? ''}
                 run={(label, operation) => act(label, () => beforeNative(operation))}
                 goTo={setView}
@@ -2640,7 +2627,7 @@ export default function App() {
             </li>
             <li>
               <b>建立讲师档案</b>
-              <p>上传照片、人物视频和清晰的参考声音。没有云服务时，可先导入真人录音制作纯课件视频。</p>
+              <p>导入人物照片、动态待机视频和音色参考。没有云服务时，可先导入真人录音制作纯课件视频。</p>
             </li>
             <li>
               <b>调整气口与版式</b>
