@@ -71,7 +71,7 @@ export async function prepareMotionJoin(
     phaseFrame: idlePhaseFrame(start, idleInfo.durationMs),
     inMs: clip.inMs ?? 0,
     speed: clip.sourceMs ? Math.min(1, frames * 40 / clip.sourceMs) : 1,
-    ...(motion.h3Prompt ? { gesture: true } : {}),
+    ...(motion.h3Prompt ? { gesture: true, joinVersion: 2 } : {}),
     anchor: clip.anchorMs == null ? null : Math.round(clip.anchorMs / 40),
     idleFilter: nativeTrack,
     motionFilter: fitAction(canvas, crop, placement) + edge,

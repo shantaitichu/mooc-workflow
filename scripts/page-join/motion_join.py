@@ -23,8 +23,8 @@ def motion_weight(index, count, marker, gesture=False):
     if gesture:
         # Keyframe-guided takes begin and end close to idle. Complete the warp
         # before the arms separate and only return after the hands come back.
-        enter, leave = min(enter, 16), min(leave, 18)
-        lead, tail = enter // 4, leave // 4
+        enter, leave = min(enter, 10), min(leave, 14)
+        lead, tail = min(4, enter // 2), min(4, leave // 2)
     else:
         lead = int(enter * 0.40)
         tail = int(leave * 0.44)
@@ -86,10 +86,26 @@ def mix_frame(idle, motion, amount, solver, width, height, *, linear_alpha=False
 
     m, n = inverse_map(a, b, amount), inverse_map(b, a, 1-amount)
     # Keep opacity and warped position in sync during retiming and guided joins.
-    opacity = amount if linear_alpha else smoother(amount)
+    opacity = smoother(amount)
+    if linear_alpha:
+        # A newly revealed sleeve or hand can have no correspondence in the
+        # other frame. In those regions pick the closer warped observation,
+        # including its matte, instead of drawing two translucent silhouettes.
+        a0 = remap(left[3][roi], m)
+        a1 = remap(right[3][roi], n)
+        coverage = cv.absdiff(a0, a1).astype(np.float32)
+        y0_warp = remap(left[0][roi], m)
+        y1_warp = remap(right[0][roi], n)
+        residual = cv.absdiff(y0_warp, y1_warp).astype(np.float32)
+        residual *= cv.min(a0, a1).astype(np.float32) / 255
+        error = np.maximum(coverage, residual * 2)
+        uncertain = np.clip((error - 18) / 54, 0, 1)
+        uncertain = cv.GaussianBlur(cv.dilate(uncertain, np.ones((7, 7), np.uint8)), (0, 0), 2)
+        nearest = float(amount >= 0.5)
+        opacity = amount + (nearest - amount) * uncertain
     output = [np.full_like(plane, base) for plane, base in zip(left, (16, 128, 128, 0))]
 
-    def blend(rect, maps, alpha_a, alpha_b, channels):
+    def blend(rect, maps, alpha_a, alpha_b, channels, opacity):
         ma, mb = maps
         alpha_a = alpha_a.astype(np.float32) / 255
         alpha_b = alpha_b.astype(np.float32) / 255
@@ -104,7 +120,7 @@ def mix_frame(idle, motion, amount, solver, width, height, *, linear_alpha=False
             mixed = base + ((1-opacity)*remap(pa, ma) + opacity*remap(pb, mb)) / den
             output[ch][rect] = np.uint8(np.clip(np.rint(mixed), 0, 255))
 
-    blend(roi, (m, n), left[3][roi], right[3][roi], (0,))
+    blend(roi, (m, n), left[3][roi], right[3][roi], (0,), opacity)
     half_size = w//2, h//2
 
     def half(plane):
@@ -113,7 +129,7 @@ def mix_frame(idle, motion, amount, solver, width, height, *, linear_alpha=False
     # Chroma samples are centred on each 2x2 source block.
     chroma_roi = np.s_[y0//2:y1//2, x0//2:x1//2]
     blend(chroma_roi, ((half(m)-0.5)*0.5, (half(n)-0.5)*0.5),
-          half(left[3][roi]), half(right[3][roi]), (1, 2))
+          half(left[3][roi]), half(right[3][roi]), (1, 2), half(opacity) if linear_alpha else opacity)
     return b''.join(plane.tobytes() for plane in output)
 
 
